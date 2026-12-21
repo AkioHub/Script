@@ -1,4 +1,5 @@
--- // Evade Winter Event 2026 — Round Webhook Notifier (v2.0)
+-- // Evade Winter Event 2026 — Round Webhook Notifier (v3.0)
+-- // Locked paths verified on Evade Version 51.2.6
 -- // Compatible : Delta & executor berbasis request() / http_request()
 -- // GitHub-Safe: Webhook URL diambil dari getgenv().EvadeWebhook
 
@@ -30,52 +31,54 @@ local CONFIG = {
 	TestOnStart = (userCfg.TestOnStart ~= false),
 	DebugMode = (userCfg.DebugMode == true),
 	CooldownSeconds = tonumber(userCfg.CooldownSeconds) or 20,
-	MinRoundSeconds = tonumber(userCfg.MinRoundSeconds) or 20,
+	MinRoundSeconds = tonumber(userCfg.MinRoundSeconds) or 15,
 	RewardWaitSeconds = tonumber(userCfg.RewardWaitSeconds) or 3.5,
-	MaskStyle = userCfg.MaskStyle or "edge", -- "edge" (A***o) | "half" (Ak***) | "full" (******)
+	MaskStyle = userCfg.MaskStyle or "edge",         -- "edge" (K***E) | "half" (Ki***) | "full" (******)
+	EventCurrency = userCfg.EventCurrency or "Tickets", -- "Tickets" (141) | "Points" (35)
 	ShowTotalCash = (userCfg.ShowTotalCash ~= false),
 	ShowRoundDuration = (userCfg.ShowRoundDuration ~= false),
 	ShowProgressBar = (userCfg.ShowProgressBar ~= false),
+	ShowExtraStats = (userCfg.ShowExtraStats ~= false),
 	Colors = {
-		Round = userColors.Round or 0x1C1C1E,     -- Dark sleek
+		Round = userColors.Round or 0x1C1C1E,     -- Dark monochrome
 		LevelUp = userColors.LevelUp or 0xF5C542, -- Gold saat Level Up
-		Test = userColors.Test or 0x34D399,       -- Emerald saat test webhook
+		Test = userColors.Test or 0x34D399,       -- Emerald saat test
 	},
-	-- Isi manual jika hasil DebugMode menunjukkan nama Attribute/Value spesifik
-	Overrides = type(userCfg.Overrides) == "table" and userCfg.Overrides or {
-		ExpAttrOrObj = nil,     -- contoh: "EXP" atau "XP"
-		ExpMaxAttrOrObj = nil,  -- contoh: "MaxEXP" atau "RequiredXP"
-		LevelAttrOrObj = nil,   -- contoh: "Level"
-		StarsAttrOrObj = nil,   -- contoh: "Stars" / "WinterStars"
-		CashAttrOrObj = nil,    -- contoh: "Tokens" / "Cash"
-	},
+}
+
+-- // Path Terkunci (Evade v51.2.6)
+local PATHS = {
+	Level = { "HomePage", "Root", "Bottom", "Level", "Level" },
+	Experience = { "HomePage", "Root", "Bottom", "Level", "Experience" },
+	Tokens = { "HomePage", "Root", "Bottom", "Left", "Tokens", "Pill", "Body", "Amount" },
+	TokensFallback = { "ShopPage", "Currencies", "Tokens", "Pill", "Body", "Amount" },
+	Points = { "HomePage", "Root", "Bottom", "Left", "Points", "Pill", "Body", "Amount" },
+	PointsFallback = { "ShopPage", "Currencies", "Points", "Pill", "Body", "Amount" },
+	Tickets = { "HomePage", "Root", "Bottom", "Left", "Tickets", "Pill", "Body", "Amount" },
+	Vouchers = { "HomePage", "Root", "Bottom", "Left", "Vouchers", "Pill", "Body", "Amount" },
+	Survivals = { "HomePage", "Root", "Bottom", "Left", "Survivals", "Pill", "Body", "Amount" },
+	Streak = { "HomePage", "Root", "Bottom", "Left", "StreakRow", "Streak", "Pill", "Body", "Amount" },
+	Version = { "Menu", "Version" },
+
+	-- Round State & Timers
+	IntermissionAbout = { "Menu", "IntermissionTimer", "RoundTimer", "About" },
+	IntermissionTimer = { "Menu", "IntermissionTimer", "RoundTimer", "Timer" },
+	SpectateAbout = { "Menu", "Views", "Spectate", "Top", "RoundTimer", "About" },
+	SpectateTimer = { "Menu", "Views", "Spectate", "Top", "RoundTimer", "Timer" },
+	HudRoundAbout = { "GameHud", "Round", "RoundTimer", "RoundTimer", "About" },
+	HudRoundTimer = { "GameHud", "Round", "RoundTimer", "RoundTimer", "Timer" },
+	HudIngameTimer = { "GameHud", "Round", "RoundTimer", "IngameRoundTimer", "Timer" },
+	NormalRoundTitle = { "GameHud", "Round", "NormalRound", "Title" },
+	SpecialRoundTitle = { "GameHud", "Round", "SpecialRound", "Title" },
 }
 
 local running = true
-local connections = {}
 local lastSentTime = 0
 local roundActive = false
 local roundStartTime = os.clock()
+local notInRoundStreak = 0
 local processingRoundEnd = false
 local baseline = nil
-local detectedRoundSource = false
-local lastLabelScan = 0
-local lastStatusScan = 0
-
-local seenStatusLabels = setmetatable({}, { __mode = "k" })
-local cachedLabels = {
-	exp = nil,
-	level = nil,
-	stars = nil,
-	cash = nil,
-}
-
-local function addConnection(conn)
-	if conn then
-		table.insert(connections, conn)
-	end
-	return conn
-end
 
 local function log(...)
 	print("[EvadeWebhook]", ...)
@@ -87,13 +90,6 @@ end
 
 getgenv()._EvadeWebhookCleanup = function()
 	running = false
-	for _, conn in ipairs(connections) do
-		pcall(function()
-			conn:Disconnect()
-		end)
-	end
-	table.clear(connections)
-	table.clear(seenStatusLabels)
 	log("Instance lama dibersihkan.")
 end
 
@@ -106,7 +102,18 @@ local function getHttpRequest()
 		or (fluxus and fluxus.request)
 end
 
--- // Helper String, Angka & Format
+-- // Helper GUI Path
+local function findByPath(root, parts)
+	local cur = root
+	for i = 1, #parts do
+		if not cur then
+			return nil
+		end
+		cur = cur:FindFirstChild(parts[i])
+	end
+	return cur
+end
+
 local function stripRichText(raw)
 	if type(raw) ~= "string" then
 		return ""
@@ -114,6 +121,51 @@ local function stripRichText(raw)
 	return (raw:gsub("<[^>]->", ""))
 end
 
+local function getTextLabel(parts)
+	local inst = findByPath(PlayerGui, parts)
+	if inst and (inst:IsA("TextLabel") or inst:IsA("TextButton")) then
+		return inst
+	end
+	return nil
+end
+
+local function getText(parts, fallbackParts)
+	local lbl = getTextLabel(parts)
+	if lbl then
+		local t = stripRichText(lbl.Text)
+		if t ~= "" then
+			return t
+		end
+	end
+	if fallbackParts then
+		local fb = getTextLabel(fallbackParts)
+		if fb then
+			local t = stripRichText(fb.Text)
+			if t ~= "" then
+				return t
+			end
+		end
+	end
+	return nil
+end
+
+local function isVisibleNow(obj)
+	if not obj or not obj.Parent then
+		return false
+	end
+	local cur = obj
+	while cur and cur ~= PlayerGui do
+		if cur:IsA("ScreenGui") then
+			return cur.Enabled
+		elseif cur:IsA("GuiObject") and not cur.Visible then
+			return false
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+-- // Helper Parsing & Format
 local function parseNumber(raw)
 	if type(raw) == "number" then
 		return math.floor(raw + 0.5)
@@ -122,7 +174,6 @@ local function parseNumber(raw)
 		return nil
 	end
 	local cleaned = stripRichText(raw):gsub(",", "")
-	-- Suffix K/M/B hanya diterima bila tidak diikuti huruf lain (cegah "45 Min" -> 45M)
 	local numStr, suffix = cleaned:match("(%d+%.?%d*)%s*([KkMmBb])%f[^%a]")
 	if not numStr then
 		numStr = cleaned:match("(%d+%.?%d*)")
@@ -151,19 +202,32 @@ local function parseExpPair(raw)
 		return nil, nil
 	end
 	local clean = stripRichText(raw)
-	if clean:find(":", 1, true) then
-		return nil, nil -- Hindari format timer mm:ss
-	end
 	local curStr, maxStr = clean:match("([%d,%.]+[KkMmBb]?)%s*/%s*([%d,%.]+[KkMmBb]?)")
 	if not curStr or not maxStr then
 		return nil, nil
 	end
 	local cur = parseNumber(curStr)
 	local mx = parseNumber(maxStr)
-	if cur and mx and mx > 0 and cur >= 0 and cur <= mx * 1.1 then
+	if cur and mx and mx > 0 and cur >= 0 then
 		return cur, mx
 	end
 	return nil, nil
+end
+
+local function parseTimerSeconds(raw)
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local clean = stripRichText(raw)
+	local h, m, s = clean:match("(%d+):(%d+):(%d+)")
+	if h then
+		return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+	end
+	local m2, s2 = clean:match("(%d+):(%d+)")
+	if m2 then
+		return tonumber(m2) * 60 + tonumber(s2)
+	end
+	return nil
 end
 
 local function formatNumber(n)
@@ -186,6 +250,16 @@ local function formatDelta(n)
 		return formatNumber(n) .. " (terpakai)"
 	else
 		return "+0"
+	end
+end
+
+local function formatInlineDelta(n)
+	if n == nil or n == 0 then
+		return ""
+	elseif n > 0 then
+		return " *(+" .. formatNumber(n) .. ")*"
+	else
+		return " *(" .. formatNumber(n) .. ")*"
 	end
 end
 
@@ -242,7 +316,6 @@ local function censorDisplayName(rawName)
 			return table.concat(out)
 		end
 
-		-- Default "edge": huruf awal & akhir tiap kata
 		local words = {}
 		for word in rawName:gmatch("%S+") do
 			local wc = {}
@@ -262,407 +335,158 @@ local function censorDisplayName(rawName)
 	return (ok and result) or "***"
 end
 
--- // Token Matcher & GUI Helpers
-local function tokenize(str)
-	if type(str) ~= "string" then
-		return " "
-	end
-	local normalized = str:gsub("(%l)(%u)", "%1 %2"):gsub("[^%a%d]", " "):lower()
-	return " " .. normalized .. " "
-end
+-- // Baca Stats Langsung dari Path Resmi
+local function readStats()
+	local expText = getText(PATHS.Experience)
+	local expCur, expMax = parseExpPair(expText)
 
-local function hasToken(str, list)
-	local padded = tokenize(str)
-	for _, tk in ipairs(list) do
-		if padded:find(" " .. tk .. " ", 1, true) then
-			return true
-		end
-	end
-	return false
-end
+	local verRaw = getText(PATHS.Version)
+	local version = verRaw and (verRaw:match("([%d%.]+)") or verRaw) or nil
 
-local function getHierarchyName(inst)
-	local parts = {}
-	local cur = inst
-	for _ = 1, 3 do
-		if not cur or cur == PlayerGui or cur == game then
-			break
-		end
-		table.insert(parts, cur.Name)
-		cur = cur.Parent
-	end
-	return table.concat(parts, " ")
-end
-
-local function isGuiVisible(obj)
-	if not obj or not obj.Parent then
-		return false
-	end
-	local cur = obj
-	while cur and cur ~= PlayerGui do
-		if cur:IsA("ScreenGui") then
-			return cur.Enabled
-		elseif cur:IsA("GuiObject") and not cur.Visible then
-			return false
-		end
-		cur = cur.Parent
-	end
-	return false
-end
-
-local function isLabelValid(lbl, validator)
-	if not lbl or not lbl.Parent then
-		return false
-	end
-	return validator(lbl.Text)
-end
-
--- // Scanner Attributes / Folders / leaderstats
-local DATA_FOLDERS = {
-	"leaderstats", "Stats", "PlayerData", "Data", "Currencies",
-	"SavedData", "Info", "Currency", "Profile", "EventData", "WinterEvent",
-}
-
-local function scanObjectValues(container, depth, out)
-	if not container or depth > 2 then
-		return
-	end
-	local okAttrs, attrs = pcall(function()
-		return container:GetAttributes()
-	end)
-	if okAttrs and attrs then
-		for k, v in pairs(attrs) do
-			if type(v) == "number" or type(v) == "string" then
-				table.insert(out, { key = k, value = v, source = "Attr:" .. container.Name .. "." .. k })
-			end
-		end
-	end
-
-	local okChildren, children = pcall(function()
-		return container:GetChildren()
-	end)
-	if not okChildren or not children then
-		return
-	end
-	for _, child in ipairs(children) do
-		if child:IsA("IntValue") or child:IsA("NumberValue") or child:IsA("StringValue") then
-			table.insert(out, { key = child.Name, value = child.Value, source = child:GetFullName() })
-		elseif child:IsA("Folder") or child:IsA("Configuration") then
-			scanObjectValues(child, depth + 1, out)
-		end
-	end
-end
-
-local function collectPlayerEntries()
-	local entries = {}
-	local okAttrs, attrs = pcall(function()
-		return LocalPlayer:GetAttributes()
-	end)
-	if okAttrs and attrs then
-		for k, v in pairs(attrs) do
-			if type(v) == "number" or type(v) == "string" then
-				table.insert(entries, { key = k, value = v, source = "LocalPlayerAttr." .. k })
-			end
-		end
-	end
-
-	for _, folderName in ipairs(DATA_FOLDERS) do
-		local folder = LocalPlayer:FindFirstChild(folderName)
-		if folder then
-			scanObjectValues(folder, 0, entries)
-		end
-	end
-	return entries
-end
-
--- // Scanner HUD TextLabel (cooldown agar ringan di mobile Delta)
-local function refreshGuiLabels(force)
-	if not force and (os.clock() - lastLabelScan < 4) then
-		return
-	end
-	lastLabelScan = os.clock()
-
-	-- Validasi cache: hapus bila parent hilang atau teks tak lagi cocok formatnya
-	if cachedLabels.exp and not isLabelValid(cachedLabels.exp, function(t) return select(1, parseExpPair(t)) ~= nil end) then
-		cachedLabels.exp = nil
-	end
-	if cachedLabels.level and not isLabelValid(cachedLabels.level, function(t) return parseNumber(t) ~= nil end) then
-		cachedLabels.level = nil
-	end
-	if cachedLabels.stars and not isLabelValid(cachedLabels.stars, function(t) return parseNumber(t) ~= nil end) then
-		cachedLabels.stars = nil
-	end
-	if cachedLabels.cash and not isLabelValid(cachedLabels.cash, function(t) return parseNumber(t) ~= nil end) then
-		cachedLabels.cash = nil
-	end
-
-	local okDesc, descendants = pcall(function()
-		return PlayerGui:GetDescendants()
-	end)
-	if not okDesc or not descendants then
-		return
-	end
-
-	local expCandidate, lvlCandidate, starCandidate, cashCandidate, pointsCandidate
-
-	for _, obj in ipairs(descendants) do
-		if obj:IsA("TextLabel") then
-			local txt = stripRichText(obj.Text)
-			if txt ~= "" and #txt <= 48 then
-				local ctx = getHierarchyName(obj)
-				local lowerTxt = txt:lower()
-
-				-- 1. EXP pair "1,240 / 3,500"
-				if not cachedLabels.exp and not expCandidate then
-					local cExp, mExp = parseExpPair(txt)
-					if cExp and mExp then
-						local isIgnored = hasToken(ctx, { "player", "players", "alive", "queue", "slot", "server", "wave", "quest", "mission", "battlepass", "tier", "timer" })
-						if not isIgnored and hasToken(ctx .. " " .. txt, { "exp", "xp", "experience", "level", "lvl", "progress" }) then
-							expCandidate = obj
-						end
-					end
-				end
-
-				-- 2. Level
-				if not cachedLabels.level and not lvlCandidate then
-					if lowerTxt:match("lvl?%.?%s*:?%s*%d+") or lowerTxt:match("level%s*:?%s*%d+") then
-						if not hasToken(ctx, { "next", "req", "unlock", "buy", "quest", "pass", "tier" }) then
-							lvlCandidate = obj
-						end
-					elseif hasToken(ctx, { "level", "lvl" })
-						and not hasToken(ctx, { "exp", "xp", "bar", "fill", "next", "req", "max", "unlock", "tier", "pass", "title" })
-						and txt:match("^%s*[%d,]+%s*$")
-					then
-						lvlCandidate = obj
-					end
-				end
-
-				-- 3. Stars (Winter Event 2026)
-				if not cachedLabels.stars and not starCandidate
-					and hasToken(ctx .. " " .. txt, { "star", "stars", "winterstar", "winterstars", "xmasstar", "xmasstars" })
-					and not hasToken(ctx, { "start", "started", "starter", "restart", "cost", "price", "shop", "buy", "battlepass", "tier", "reward" })
-					and not txt:find("/", 1, true)
-					and not txt:find(":", 1, true)
-					and txt:match("%d")
-					and isGuiVisible(obj)
-				then
-					starCandidate = obj
-				end
-
-				-- 4. Cash / Tokens (point ijo)
-				if not cachedLabels.cash then
-					if hasToken(ctx, { "cash", "money", "token", "tokens", "credit", "credits" })
-						or txt:match("^%s*%+?%$%s*[%d,%.]+[KkMmBb]?%s*$")
-					then
-						if not hasToken(ctx, { "cost", "price", "shop", "buy", "robux", "rbx", "pass", "gift" })
-							and not txt:find("/", 1, true)
-							and not txt:find(":", 1, true)
-							and txt:match("%d")
-							and isGuiVisible(obj)
-							and not cashCandidate
-						then
-							cashCandidate = obj
-						end
-					elseif not pointsCandidate
-						and hasToken(ctx, { "points", "point" })
-						and not hasToken(ctx, { "checkpoint", "spawnpoint", "waypoint", "cost", "price", "shop", "buy", "pointshop" })
-						and not txt:find("/", 1, true)
-						and not txt:find(":", 1, true)
-						and txt:match("%d")
-						and isGuiVisible(obj)
-					then
-						pointsCandidate = obj
-					end
-				end
-			end
-		end
-	end
-
-	cachedLabels.exp = cachedLabels.exp or expCandidate
-	cachedLabels.level = cachedLabels.level or lvlCandidate
-	cachedLabels.stars = cachedLabels.stars or starCandidate
-	cachedLabels.cash = cachedLabels.cash or cashCandidate or pointsCandidate
-end
-
--- // Ambil Snapshot Stats Lengkap
-local function readStats(forceGuiScan)
-	local s = {
-		expCur = nil,
-		expMax = nil,
-		level = nil,
-		stars = nil,
-		cash = nil,
-		sources = {},
+	return {
+		level = parseNumber(getText(PATHS.Level)),
+		expCur = expCur,
+		expMax = expMax,
+		tokens = parseNumber(getText(PATHS.Tokens, PATHS.TokensFallback)),
+		points = parseNumber(getText(PATHS.Points, PATHS.PointsFallback)),
+		tickets = parseNumber(getText(PATHS.Tickets)),
+		vouchers = parseNumber(getText(PATHS.Vouchers)),
+		survivals = parseNumber(getText(PATHS.Survivals)),
+		streak = parseNumber(getText(PATHS.Streak)),
+		version = version,
 	}
-
-	local entries = collectPlayerEntries()
-	local ov = CONFIG.Overrides
-
-	local function matchOverride(entryKey, target)
-		return target and string.lower(entryKey) == string.lower(target)
-	end
-
-	-- 1. Prioritas Overrides manual
-	for _, e in ipairs(entries) do
-		local num = parseNumber(e.value)
-		local cPair, mPair = parseExpPair(tostring(e.value))
-
-		if matchOverride(e.key, ov.ExpAttrOrObj) then
-			if cPair and mPair then
-				s.expCur, s.expMax = cPair, mPair
-			elseif num then
-				s.expCur = num
-			end
-			s.sources.exp = e.source
-		elseif matchOverride(e.key, ov.ExpMaxAttrOrObj) and num then
-			s.expMax = num
-			s.sources.expMax = e.source
-		elseif matchOverride(e.key, ov.LevelAttrOrObj) and num then
-			s.level = num
-			s.sources.level = e.source
-		elseif matchOverride(e.key, ov.StarsAttrOrObj) and num then
-			s.stars = num
-			s.sources.stars = e.source
-		elseif matchOverride(e.key, ov.CashAttrOrObj) and num then
-			s.cash = num
-			s.sources.cash = e.source
-		end
-	end
-
-	-- 2. Auto-match dari Attributes / Folders
-	for _, e in ipairs(entries) do
-		local key = e.key
-		local num = parseNumber(e.value)
-
-		if not s.expMax and hasToken(key, { "maxexp", "maxxp", "expmax", "xpmax", "expneeded", "xpneeded", "neededxp", "requiredexp", "requiredxp" }) and num then
-			s.expMax = num
-			s.sources.expMax = e.source
-		elseif not s.expCur and hasToken(key, { "exp", "xp", "experience" }) then
-			local cPair, mPair = parseExpPair(tostring(e.value))
-			if cPair and mPair then
-				s.expCur, s.expMax = cPair, mPair
-				s.sources.exp = e.source
-			elseif num and not hasToken(key, { "max", "needed", "required", "total", "mult", "multiplier", "boost" }) then
-				s.expCur = num
-				s.sources.exp = e.source
-			end
-		end
-
-		if not s.level and hasToken(key, { "level", "lvl" })
-			and not hasToken(key, { "next", "max", "req", "needed", "exp", "xp", "pass", "tier", "prestige" })
-			and num
-		then
-			s.level = num
-			s.sources.level = e.source
-		end
-
-		if not s.stars and hasToken(key, { "stars", "star", "winterstars", "winterstar", "xmasstars", "eventcurrency" })
-			and not hasToken(key, { "start", "started", "starter", "restart", "mult", "boost" })
-			and num
-		then
-			s.stars = num
-			s.sources.stars = e.source
-		end
-
-		if not s.cash and hasToken(key, { "cash", "money", "tokens", "token", "credits" })
-			and not hasToken(key, { "cost", "price", "mult", "boost", "robux" })
-			and num
-		then
-			s.cash = num
-			s.sources.cash = e.source
-		end
-	end
-
-	-- 3. Fallback kedua untuk cash: "Points"
-	if not s.cash then
-		for _, e in ipairs(entries) do
-			if hasToken(e.key, { "points", "point" })
-				and not hasToken(e.key, { "checkpoint", "spawnpoint", "waypoint", "pointshop" })
-			then
-				local num = parseNumber(e.value)
-				if num then
-					s.cash = num
-					s.sources.cash = e.source
-					break
-				end
-			end
-		end
-	end
-
-	-- 4. Fallback ke PlayerGui TextLabel bila ada yang belum terbaca
-	if not s.expCur or not s.expMax or not s.level or not s.stars or not s.cash then
-		refreshGuiLabels(forceGuiScan)
-
-		if (not s.expCur or not s.expMax) and cachedLabels.exp and cachedLabels.exp.Parent then
-			local c, m = parseExpPair(cachedLabels.exp.Text)
-			if c and m then
-				s.expCur, s.expMax = c, m
-				s.sources.exp = "GUI:" .. cachedLabels.exp:GetFullName()
-			end
-		end
-
-		if not s.level and cachedLabels.level and cachedLabels.level.Parent then
-			local lv = parseNumber(cachedLabels.level.Text)
-			if lv then
-				s.level = lv
-				s.sources.level = "GUI:" .. cachedLabels.level:GetFullName()
-			end
-		end
-
-		if not s.stars and cachedLabels.stars and cachedLabels.stars.Parent then
-			local st = parseNumber(cachedLabels.stars.Text)
-			if st then
-				s.stars = st
-				s.sources.stars = "GUI:" .. cachedLabels.stars:GetFullName()
-			end
-		end
-
-		if not s.cash and cachedLabels.cash and cachedLabels.cash.Parent then
-			local ca = parseNumber(cachedLabels.cash.Text)
-			if ca then
-				s.cash = ca
-				s.sources.cash = "GUI:" .. cachedLabels.cash:GetFullName()
-			end
-		end
-	end
-
-	return s
 end
 
 -- // Hitung Selisih Sebelum vs Sesudah Round
-local function computeDelta(beforeStats, afterStats)
+local function computeDelta(before, after)
 	local d = {
-		stars = nil,
-		cash = nil,
 		exp = nil,
+		tokens = nil,
+		points = nil,
+		tickets = nil,
+		survivals = nil,
 		leveledUp = false,
 	}
-
-	if not beforeStats or not afterStats then
+	if not before or not after then
 		return d
 	end
 
-	if beforeStats.stars ~= nil and afterStats.stars ~= nil then
-		d.stars = afterStats.stars - beforeStats.stars
+	if before.tokens ~= nil and after.tokens ~= nil then
+		d.tokens = after.tokens - before.tokens
+	end
+	if before.points ~= nil and after.points ~= nil then
+		d.points = after.points - before.points
+	end
+	if before.tickets ~= nil and after.tickets ~= nil then
+		d.tickets = after.tickets - before.tickets
+	end
+	if before.survivals ~= nil and after.survivals ~= nil then
+		d.survivals = after.survivals - before.survivals
 	end
 
-	if beforeStats.cash ~= nil and afterStats.cash ~= nil then
-		d.cash = afterStats.cash - beforeStats.cash
-	end
-
-	if beforeStats.level ~= nil and afterStats.level ~= nil and afterStats.level > beforeStats.level then
+	if before.level ~= nil and after.level ~= nil and after.level > before.level then
 		d.leveledUp = true
-		if beforeStats.expCur ~= nil and beforeStats.expMax ~= nil and afterStats.expCur ~= nil and (afterStats.level - beforeStats.level == 1) then
-			d.exp = (beforeStats.expMax - beforeStats.expCur) + afterStats.expCur
+		if (after.level - before.level == 1) and before.expCur ~= nil and before.expMax ~= nil and after.expCur ~= nil then
+			d.exp = (before.expMax - before.expCur) + after.expCur
 		end
-	elseif beforeStats.expCur ~= nil and afterStats.expCur ~= nil then
-		d.exp = afterStats.expCur - beforeStats.expCur
+	elseif before.expCur ~= nil and after.expCur ~= nil then
+		d.exp = after.expCur - before.expCur
 	end
 
 	return d
 end
 
--- // Kirim Embed ke Discord Webhook (Clean Dark + Simbol & Emoji)
+local function hasAnyChange(before, after)
+	if not before or not after then
+		return false
+	end
+	return (before.level ~= nil and after.level ~= nil and after.level ~= before.level)
+		or (before.expCur ~= nil and after.expCur ~= nil and after.expCur ~= before.expCur)
+		or (before.tokens ~= nil and after.tokens ~= nil and after.tokens ~= before.tokens)
+		or (before.tickets ~= nil and after.tickets ~= nil and after.tickets ~= before.tickets)
+		or (before.points ~= nil and after.points ~= nil and after.points ~= before.points)
+		or (before.survivals ~= nil and after.survivals ~= nil and after.survivals ~= before.survivals)
+end
+
+local function hasAnyPositiveDelta(d)
+	if not d then
+		return false
+	end
+	return d.leveledUp
+		or (d.exp ~= nil and d.exp > 0)
+		or (d.tokens ~= nil and d.tokens > 0)
+		or (d.tickets ~= nil and d.tickets > 0)
+		or (d.points ~= nil and d.points > 0)
+		or (d.survivals ~= nil and d.survivals > 0)
+end
+
+-- // Deteksi Status Round dari UI Resmi v51.2.6
+local function readRoundState()
+	local interAbout = getTextLabel(PATHS.IntermissionAbout)
+	local interTimer = getTextLabel(PATHS.IntermissionTimer)
+	local specAbout = getTextLabel(PATHS.SpectateAbout)
+	local hudAbout = getTextLabel(PATHS.HudRoundAbout)
+	local hudTimer = getTextLabel(PATHS.HudRoundTimer)
+	local ingameTimer = getTextLabel(PATHS.HudIngameTimer)
+	local normalTitle = getTextLabel(PATHS.NormalRoundTitle)
+	local specialTitle = getTextLabel(PATHS.SpecialRoundTitle)
+	local gameHudGui = PlayerGui:FindFirstChild("GameHud")
+	local gameOverlayGui = PlayerGui:FindFirstChild("Game")
+	local homeGui = PlayerGui:FindFirstChild("HomePage")
+
+	local isIntermission = false
+	local interSrc = nil
+
+	if interAbout and isVisibleNow(interAbout) and string.upper(stripRichText(interAbout.Text)):find("INTERMISSION", 1, true) then
+		isIntermission = true
+		interSrc = "Menu.IntermissionTimer"
+	elseif hudAbout and isVisibleNow(hudAbout) and string.upper(stripRichText(hudAbout.Text)):find("INTERMISSION", 1, true) then
+		isIntermission = true
+		interSrc = "GameHud.RoundTimer"
+	elseif specAbout and isVisibleNow(specAbout) and string.upper(stripRichText(specAbout.Text)):find("INTERMISSION", 1, true) then
+		isIntermission = true
+		interSrc = "Spectate.RoundTimer"
+	elseif interTimer and isVisibleNow(interTimer) and (parseTimerSeconds(interTimer.Text) or 0) > 0 then
+		isIntermission = true
+		interSrc = "Menu.IntermissionTimer.Timer"
+	end
+
+	local inRound = false
+	local roundSrc = nil
+
+	if not isIntermission then
+		local specUpper = specAbout and string.upper(stripRichText(specAbout.Text)) or ""
+		if specAbout and isVisibleNow(specAbout) and (specUpper:find("ROUND ACTIVE", 1, true) or specUpper:find("SPECIAL ROUND", 1, true)) then
+			inRound = true
+			roundSrc = "Spectate.RoundTimer"
+		elseif ingameTimer and isVisibleNow(ingameTimer) and (parseTimerSeconds(ingameTimer.Text) or 0) > 0 then
+			inRound = true
+			roundSrc = "GameHud.IngameRoundTimer"
+		elseif hudTimer and isVisibleNow(hudTimer) and (parseTimerSeconds(hudTimer.Text) or 0) > 0 then
+			inRound = true
+			roundSrc = "GameHud.RoundTimer.Timer"
+		elseif (normalTitle and isVisibleNow(normalTitle)) or (specialTitle and isVisibleNow(specialTitle)) then
+			inRound = true
+			roundSrc = "GameHud.RoundBanner"
+		elseif (gameHudGui and gameHudGui:IsA("ScreenGui") and gameHudGui.Enabled)
+			or (gameOverlayGui and gameOverlayGui:IsA("ScreenGui") and gameOverlayGui.Enabled)
+		then
+			inRound = true
+			roundSrc = "GameHud.Enabled"
+		end
+	end
+
+	local inHome = (homeGui and homeGui:IsA("ScreenGui") and homeGui.Enabled) == true
+
+	return {
+		inRound = inRound,
+		isIntermission = isIntermission,
+		inHome = inHome,
+		src = roundSrc or interSrc or (inHome and "HomePage" or "Idle"),
+	}
+end
+
+-- // Kirim Embed Discord (Clean Dark + Simbol & Emoji)
 local function sendWebhook(stats, delta, isTest, durationSec)
 	if not CONFIG.WebhookURL or CONFIG.WebhookURL == "" or not CONFIG.WebhookURL:match("^https?://") then
 		warnLog("WebhookURL kosong/tidak valid. Set getgenv().EvadeWebhook terlebih dahulu.")
@@ -693,14 +517,17 @@ local function sendWebhook(stats, delta, isTest, durationSec)
 		statusText = "✅ `Selesai`"
 	end
 
-	-- Baris Header / Description
 	local descLines = {
 		"▸ **Profil**  :  〔 `" .. maskedProfile .. "` 〕",
 	}
 	if CONFIG.ShowRoundDuration then
-		table.insert(descLines, "▸ **Durasi**  :  `" .. (isTest and "—" or formatDuration(durationSec)) .. "`  •  **Status** : " .. statusText)
+		local durStr = isTest and "—" or formatDuration(durationSec)
+		table.insert(descLines, "▸ **Durasi**  :  `" .. durStr .. "`  •  **Status** : " .. statusText)
 	else
 		table.insert(descLines, "▸ **Status**  :  " .. statusText)
+	end
+	if stats.version then
+		table.insert(descLines, "▸ **Game**    :  `Evade v" .. stats.version .. "`")
 	end
 	table.insert(descLines, "──────────────────────")
 
@@ -732,23 +559,65 @@ local function sendWebhook(stats, delta, isTest, durationSec)
 		table.insert(expLines, "▸ **Progress** :  " .. buildProgressBar(stats.expCur, stats.expMax, 10))
 	end
 
-	-- Field 2: Stars (inline kiri)
-	local starsRoundStr = isTest and "`—`" or ("`" .. formatDelta(delta and delta.stars) .. "`")
-	local starsTotalStr = "`" .. formatNumber(stats.stars) .. "`"
+	-- Field 2: Stars / Event Currency (Tickets atau Points sesuai CONFIG.EventCurrency)
+	local usePoints = string.lower(CONFIG.EventCurrency) == "points"
+	local evTotal = usePoints and stats.points or stats.tickets
+	local evDelta = delta and (usePoints and delta.points or delta.tickets) or nil
+	local evTitle = usePoints and "⭐  STARS (POINTS)" or "⭐  STARS / TICKETS"
+
 	local starsValue = table.concat({
-		"▸ **Round**  :  " .. starsRoundStr,
-		"▸ **Total**  :  " .. starsTotalStr,
+		"▸ **Round**  :  `" .. (isTest and "—" or formatDelta(evDelta)) .. "`",
+		"▸ **Total**  :  `" .. formatNumber(evTotal) .. "`",
 	}, "\n")
 
-	-- Field 3: Cash / Tokens (inline kanan)
-	local cashRoundStr = isTest and "`—`" or ("`" .. formatDelta(delta and delta.cash) .. "`")
+	-- Field 3: Tokens (Cash / icon hijau)
 	local cashLines = {
-		"▸ **Round**  :  " .. cashRoundStr,
+		"▸ **Round**  :  `" .. (isTest and "—" or formatDelta(delta and delta.tokens)) .. "`",
 	}
 	if CONFIG.ShowTotalCash then
-		table.insert(cashLines, "▸ **Total**  :  `" .. formatNumber(stats.cash) .. "`")
+		table.insert(cashLines, "▸ **Total**  :  `" .. formatNumber(stats.tokens) .. "`")
 	end
 
+	local fields = {
+		{
+			name = "⚡  LEVEL & EXP",
+			value = table.concat(expLines, "\n"),
+			inline = false,
+		},
+		{
+			name = evTitle,
+			value = starsValue,
+			inline = true,
+		},
+		{
+			name = "💵  TOKENS (CASH)",
+			value = table.concat(cashLines, "\n"),
+			inline = true,
+		},
+	}
+
+	-- Field 4: Extra stats (biar kelihatan counter lain yang ikut naik)
+	if CONFIG.ShowExtraStats then
+		local otherLabel = usePoints and "Tickets" or "Points"
+		local otherVal = usePoints and stats.tickets or stats.points
+		local otherDel = delta and (usePoints and delta.tickets or delta.points) or nil
+		local extraLine = string.format(
+			"▸ **%s** : `%s`%s  •  **Survivals** : `%s`%s  •  **Streak** : `%s`",
+			otherLabel,
+			formatNumber(otherVal),
+			isTest and "" or formatInlineDelta(otherDel),
+			formatNumber(stats.survivals),
+			isTest and "" or formatInlineDelta(delta and delta.survivals),
+			formatNumber(stats.streak)
+		)
+		table.insert(fields, {
+			name = "📊  STATISTIK LAINNYA",
+			value = extraLine,
+			inline = false,
+		})
+	end
+
+	local okTime, isoTime = pcall(os.date, "!%Y-%m-%dT%H:%M:%SZ")
 	local payload = {
 		username = "Evade Tracker",
 		embeds = {
@@ -759,29 +628,13 @@ local function sendWebhook(stats, delta, isTest, durationSec)
 				title = title,
 				description = table.concat(descLines, "\n"),
 				color = embedColor,
-				fields = {
-					{
-						name = "⚡  LEVEL & EXP",
-						value = table.concat(expLines, "\n"),
-						inline = false,
-					},
-					{
-						name = "⭐  WINTER STARS",
-						value = starsValue,
-						inline = true,
-					},
-					{
-						name = "💵  CASH / TOKENS",
-						value = table.concat(cashLines, "\n"),
-						inline = true,
-					},
-				},
+				fields = fields,
 				footer = {
 					text = isTest
 						and "🔒 Test Notifikasi  •  DisplayName disensor (tanpa username / UserId)"
 						or "🔒 Privasi Aman  •  DisplayName disensor (tanpa username / UserId)",
 				},
-				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+				timestamp = okTime and isoTime or nil,
 			},
 		},
 	}
@@ -798,13 +651,10 @@ local function sendWebhook(stats, delta, isTest, durationSec)
 		return httpReq({
 			Url = CONFIG.WebhookURL,
 			Method = "POST",
-			Headers = {
-				["Content-Type"] = "application/json",
-			},
+			Headers = { ["Content-Type"] = "application/json" },
 			Body = body,
 		})
 	end)
-
 	if not okReq then
 		warnLog("HTTP error:", res)
 		return false
@@ -820,8 +670,8 @@ local function sendWebhook(stats, delta, isTest, durationSec)
 	end
 end
 
--- // Handler Utama Saat Round Selesai
-local function triggerRoundEnded(reason)
+-- // Handler Round Selesai
+local function triggerRoundEnded(reason, requireReward)
 	if not running or processingRoundEnd then
 		return
 	end
@@ -839,38 +689,39 @@ local function triggerRoundEnded(reason)
 
 	task.spawn(function()
 		local ok, err = pcall(function()
+			local snapBefore = baseline
 			task.wait(CONFIG.RewardWaitSeconds)
 			if not running then
 				return
 			end
 
-			local endStats = readStats(true)
-			-- Polling tambahan ringan bila angka reward sedikit telat masuk ke client
-			for _ = 1, 4 do
+			local endStats = readStats()
+			-- Polling ringan jika angka reward agak telat masuk
+			for _ = 1, 6 do
 				if not running then
 					break
 				end
-				local changed = baseline and (
-					(baseline.stars ~= nil and endStats.stars ~= nil and endStats.stars ~= baseline.stars)
-					or (baseline.cash ~= nil and endStats.cash ~= nil and endStats.cash ~= baseline.cash)
-					or (baseline.expCur ~= nil and endStats.expCur ~= nil and endStats.expCur ~= baseline.expCur)
-					or (baseline.level ~= nil and endStats.level ~= nil and endStats.level ~= baseline.level)
-				)
-				if changed then
+				if hasAnyChange(snapBefore, endStats) then
 					break
 				end
 				task.wait(0.8)
-				endStats = readStats(true)
+				endStats = readStats()
 			end
 
-			local delta = computeDelta(baseline, endStats)
-			local sent = sendWebhook(endStats, delta, false, elapsed)
-			if sent then
-				lastSentTime = os.clock()
+			local delta = computeDelta(snapBefore, endStats)
+			if requireReward and not hasAnyPositiveDelta(delta) then
+				log("Transisi tanpa reward baru (" .. tostring(reason) .. "), notif dilewati.")
+			else
+				local sent = sendWebhook(endStats, delta, false, elapsed)
+				if sent then
+					lastSentTime = os.clock()
+				end
 			end
 
-			baseline = endStats
-			roundStartTime = os.clock()
+			if not roundActive then
+				baseline = endStats
+				roundStartTime = os.clock()
+			end
 		end)
 
 		if not ok then
@@ -880,181 +731,16 @@ local function triggerRoundEnded(reason)
 	end)
 end
 
--- // Debug Inspector (bila ada angka N/A setelah update Evade)
-local function runDebugDump()
-	log("─── DEBUG MODE DUMP ───")
-	local snap = readStats(true)
-	log("Terbaca -> EXP:", snap.expCur, "/", snap.expMax, "| LVL:", snap.level, "| Stars:", snap.stars, "| Cash:", snap.cash)
-	for k, v in pairs(snap.sources) do
-		log("Source [" .. k .. "]:", v)
-	end
-
-	local entries = collectPlayerEntries()
-	log("Jumlah Attribute/Value player:", #entries)
-	for _, e in ipairs(entries) do
-		if type(e.value) == "number" or (type(e.value) == "string" and #e.value <= 24) then
-			log("  •", e.key, "=", e.value, "(" .. e.source .. ")")
-		end
-	end
-
-	local gameFolder = workspace:FindFirstChild("Game")
-	if gameFolder then
-		local statsFolder = gameFolder:FindFirstChild("Stats")
-		if statsFolder then
-			local okA, attrs = pcall(function() return statsFolder:GetAttributes() end)
-			if okA and attrs then
-				for k, v in pairs(attrs) do
-					log("  [Game.Stats Attr]", k, "=", v)
-				end
-			end
-			for _, ch in ipairs(statsFolder:GetChildren()) do
-				if ch:IsA("ValueBase") then
-					log("  [Game.Stats Val]", ch.Name, "=", ch.Value)
-				end
-			end
-		end
-	end
-	log("─── SELESAI DEBUG ───")
+-- // Inisialisasi
+baseline = readStats()
+local initState = readRoundState()
+if initState.inRound then
+	roundActive = true
+	roundStartTime = os.clock()
 end
 
--- // Layer 1: Deteksi dari workspace.Game.Stats
-local function readWorkspaceRoundState()
-	local gameFolder = workspace:FindFirstChild("Game")
-	if not gameFolder then
-		return nil
-	end
-	local statsFolder = gameFolder:FindFirstChild("Stats")
-	if not statsFolder then
-		return nil
-	end
-
-	local okA, attrs = pcall(function()
-		return statsFolder:GetAttributes()
-	end)
-	if okA and attrs then
-		for _, attrName in ipairs({ "RoundStarted", "InRound", "RoundActive", "IsRound" }) do
-			if type(attrs[attrName]) == "boolean" then
-				detectedRoundSource = true
-				return attrs[attrName], "Game.Stats Attr:" .. attrName
-			end
-		end
-		for _, attrName in ipairs({ "Intermission", "RoundOver" }) do
-			if type(attrs[attrName]) == "boolean" then
-				detectedRoundSource = true
-				return not attrs[attrName], "Game.Stats Attr:" .. attrName
-			end
-		end
-	end
-
-	for _, valName in ipairs({ "RoundStarted", "InRound", "RoundActive" }) do
-		local v = statsFolder:FindFirstChild(valName)
-		if v and v:IsA("BoolValue") then
-			detectedRoundSource = true
-			return v.Value, "Game.Stats." .. valName
-		end
-	end
-	for _, valName in ipairs({ "Intermission", "RoundOver" }) do
-		local v = statsFolder:FindFirstChild(valName)
-		if v and v:IsA("BoolValue") then
-			detectedRoundSource = true
-			return not v.Value, "Game.Stats." .. valName
-		end
-	end
-
-	return nil
-end
-
--- // Layer 2: Deteksi banner Round Over / Intermission (baru & yang dipakai ulang)
-local END_KEYWORDS = {
-	"round over", "round ended", "round complete", "round finished",
-	"intermission", "next round in", "round summary", "round results",
-}
-
-local function checkEndBannerText(txt)
-	local clean = stripRichText(txt)
-	if clean == "" or #clean > 40 then
-		return false
-	end
-	local lower = clean:lower()
-	for _, kw in ipairs(END_KEYWORDS) do
-		if lower:find(kw, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
-local function isStatusCandidate(lbl)
-	if not lbl or not lbl:IsA("TextLabel") then
-		return false
-	end
-	if checkEndBannerText(lbl.Text) then
-		return true
-	end
-	return hasToken(getHierarchyName(lbl), { "round", "status", "timer", "intermission", "banner", "header", "state", "match", "phase" })
-end
-
-local function hookStatusLabel(lbl)
-	if not lbl or not lbl:IsA("TextLabel") or seenStatusLabels[lbl] then
-		return
-	end
-	seenStatusLabels[lbl] = true
-
-	local function check()
-		if not running or detectedRoundSource or not lbl.Parent then
-			return
-		end
-		if isGuiVisible(lbl) and checkEndBannerText(lbl.Text) then
-			triggerRoundEnded("UI Banner: " .. stripRichText(lbl.Text))
-		end
-	end
-
-	addConnection(lbl:GetPropertyChangedSignal("Text"):Connect(check))
-	addConnection(lbl:GetPropertyChangedSignal("Visible"):Connect(check))
-	task.defer(check)
-end
-
-local function scanExistingStatusLabels()
-	if os.clock() - lastStatusScan < 5 then
-		return
-	end
-	lastStatusScan = os.clock()
-
-	local okDesc, descendants = pcall(function()
-		return PlayerGui:GetDescendants()
-	end)
-	if not okDesc or not descendants then
-		return
-	end
-	for _, inst in ipairs(descendants) do
-		if inst:IsA("TextLabel") and isStatusCandidate(inst) then
-			hookStatusLabel(inst)
-		end
-	end
-end
-
-addConnection(PlayerGui.DescendantAdded:Connect(function(inst)
-	if not running or detectedRoundSource then
-		return
-	end
-	if inst:IsA("TextLabel") then
-		task.defer(function()
-			if not running or not inst.Parent then
-				return
-			end
-			if isStatusCandidate(inst) then
-				hookStatusLabel(inst)
-			elseif isGuiVisible(inst) and checkEndBannerText(inst.Text) then
-				triggerRoundEnded("UI Banner: " .. stripRichText(inst.Text))
-			end
-		end)
-	end
-end))
-
--- // Init Baseline + Test Webhook
-baseline = readStats(true)
 if CONFIG.DebugMode then
-	runDebugDump()
+	log("DEBUG INIT -> Lv:", baseline.level, "| EXP:", baseline.expCur, "/", baseline.expMax, "| Tokens:", baseline.tokens, "| Tickets:", baseline.tickets, "| Points:", baseline.points, "| Survivals:", baseline.survivals, "| Streak:", baseline.streak, "| State:", initState.src)
 end
 
 if CONFIG.TestOnStart then
@@ -1063,44 +749,49 @@ if CONFIG.TestOnStart then
 	end)
 end
 
--- // Main Loop Ringan (1 detik sekali, hemat baterai & FPS mobile)
+-- // Main Loop (1 detik sekali, hemat CPU/baterai)
 task.spawn(function()
 	while running do
-		local active, src = readWorkspaceRoundState()
+		local st = readRoundState()
 
-		if active ~= nil then
-			if active and not roundActive then
+		if st.inRound then
+			notInRoundStreak = 0
+			if not roundActive then
 				roundActive = true
 				roundStartTime = os.clock()
-				baseline = readStats(false)
-				log("Round mulai terdeteksi (" .. tostring(src) .. ")")
-			elseif (not active) and roundActive then
+				baseline = readStats()
+				log("Round mulai (" .. st.src .. ")")
+			end
+		elseif roundActive then
+			notInRoundStreak = notInRoundStreak + 1
+			-- Jika INTERMISSION jelas tampil langsung proses; selain itu tunggu 2 detik biar tidak false-trigger pas respawn
+			if st.isIntermission or notInRoundStreak >= 2 then
 				roundActive = false
-				triggerRoundEnded(src)
+				notInRoundStreak = 0
+				triggerRoundEnded(st.src, not st.isIntermission)
 			end
 		else
-			-- Pantau ulang label status UI jika path Game.Stats belum terdeteksi
-			scanExistingStatusLabels()
-
-			-- Fallback reward spike (EXP & Cash sama-sama naik)
+			-- Fallback Reward Watcher (kalau path timer/UI berubah atau player stay di Menu)
 			if not processingRoundEnd
 				and (os.clock() - lastSentTime) >= CONFIG.CooldownSeconds
 				and (os.clock() - roundStartTime) >= CONFIG.MinRoundSeconds
 			then
-				local nowStats = readStats(false)
-				if baseline then
-					local expUp = (baseline.expCur and nowStats.expCur and nowStats.expCur > baseline.expCur)
-						or (baseline.level and nowStats.level and nowStats.level > baseline.level)
-					local cashUp = (baseline.cash and nowStats.cash and nowStats.cash > baseline.cash)
-					if expUp and cashUp then
-						triggerRoundEnded("Reward Spike Fallback")
-					end
+				local nowStats = readStats()
+				local d = computeDelta(baseline, nowStats)
+				local survUp = (d.survivals ~= nil and d.survivals > 0)
+				local expAndCashUp = (d.tokens ~= nil and d.tokens > 0) and (d.leveledUp or (d.exp ~= nil and d.exp > 0))
+				if survUp or expAndCashUp then
+					triggerRoundEnded("Reward Watcher", false)
 				end
 			end
+		end
+
+		if CONFIG.DebugMode then
+			log("STATE:", st.inRound and "ROUND" or (st.isIntermission and "INTERMISSION" or "IDLE"), "| src:", st.src)
 		end
 
 		task.wait(1)
 	end
 end)
 
-log("Aktif (v2.0). Menunggu round selesai...")
+log("Aktif (v3.0 — Evade v51.2.6 locked). Menunggu round selesai...")
