@@ -1,37 +1,48 @@
--- // Evade Winter Event 2026 — Round Webhook Notifier (v4.0)
+-- // Evade Winter Event 2026 — Round Webhook Notifier (v4.1)
 -- // Verified paths for Evade Version 51.2.6
--- // Features: Anti-Double Execute, In-Game Toast Notification, Session Tracker, Upgraded Embed
+-- // Features: Auto Re-Execute (Hot Reload), Improved EXP Polling + Fallback, Accurate Round/Session Delta, In-Game Toast
 -- // GitHub-Safe: Webhook URL diambil dari getgenv().EvadeWebhook
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 local STATE_KEY = "_EvadeWebhookState"
+local RUN_ID_KEY = "_EvadeWebhookRunId"
+
 local userCfg = (type(env.EvadeWebhookConfig) == "table" and env.EvadeWebhookConfig) or {}
-local forceRestart = (userCfg.ForceRestart == true)
 
--- // HARD LOCK: Cegah eksekusi ganda sejak baris pertama
+-- // RE-EXECUTE: Hentikan & bersihkan instance lama (support v3.0 / v4.0 / v4.1)
 local existingState = env[STATE_KEY]
-if existingState and existingState.running and not forceRestart then
-	if type(existingState.notify) == "function" then
-		pcall(existingState.notify, "warning", "Sudah Berjalan", "Eksekusi ganda dicegah (anti-double aktif).")
-	end
-	warn("[EvadeWebhook] Script sudah berjalan! Tidak dijalankan dua kali.")
-	return
-end
-
--- Jika ForceRestart = true, bersihkan instance lama dulu
+local isReExecute = (existingState ~= nil)
 if existingState and type(existingState.cleanup) == "function" then
 	pcall(existingState.cleanup)
+elseif type(env._EvadeWebhookCleanup) == "function" then
+	pcall(env._EvadeWebhookCleanup)
 end
 
--- Tandai instance ini sedang aktif secepat mungkin (mencegah double-tap saat loading)
+local myRunId = (tonumber(env[RUN_ID_KEY]) or 0) + 1
+env[RUN_ID_KEY] = myRunId
+
 local state = {
 	running = true,
-	version = "4.0",
+	runId = myRunId,
+	version = "4.1",
 	startedAt = os.clock(),
+	connections = {},
+	toastGui = nil,
 	cleanup = nil,
 	notify = nil,
 }
 env[STATE_KEY] = state
+
+local function isAlive()
+	return state.running and env[STATE_KEY] == state and env[RUN_ID_KEY] == myRunId
+end
+
+local function addConnection(conn)
+	if conn then
+		table.insert(state.connections, conn)
+	end
+	return conn
+end
 
 local function log(...)
 	print("[EvadeWebhook]", ...)
@@ -41,31 +52,39 @@ local function warnLog(...)
 	warn("[EvadeWebhook]", ...)
 end
 
-local toastGui = nil
-local toastToken = 0
-
 state.cleanup = function()
 	state.running = false
-	if toastGui then
+	for _, conn in ipairs(state.connections) do
 		pcall(function()
-			toastGui:Destroy()
+			conn:Disconnect()
 		end)
-		toastGui = nil
+	end
+	table.clear(state.connections)
+	if state.toastGui then
+		pcall(function()
+			state.toastGui:Destroy()
+		end)
+		state.toastGui = nil
 	end
 	if env[STATE_KEY] == state then
 		env[STATE_KEY] = nil
 	end
-	log("Instance dihentikan & dibersihkan.")
+	log("Instance lama (run #" .. tostring(myRunId) .. ") dihentikan & dibersihkan.")
 end
 
--- Backward-compatible helper untuk stop manual jika dibutuhkan
 env._EvadeWebhookCleanup = state.cleanup
+
+if isReExecute then
+	log("Re-execute terdeteksi -> reload v4.1 (run #" .. tostring(myRunId) .. ")...")
+end
+
+local toastToken = 0
 
 local okBoot, bootErr = xpcall(function()
 	if not game:IsLoaded() then
 		game.Loaded:Wait()
 	end
-	if not state.running then
+	if not isAlive() then
 		return
 	end
 
@@ -74,7 +93,7 @@ local okBoot, bootErr = xpcall(function()
 	local TweenService = game:GetService("TweenService")
 
 	while not Players.LocalPlayer do
-		if not state.running then
+		if not isAlive() then
 			return
 		end
 		task.wait(0.2)
@@ -82,7 +101,7 @@ local okBoot, bootErr = xpcall(function()
 
 	local LocalPlayer = Players.LocalPlayer
 	local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 15)
-	if not PlayerGui or not state.running then
+	if not PlayerGui or not isAlive() then
 		error("PlayerGui tidak tersedia.")
 	end
 
@@ -96,15 +115,16 @@ local okBoot, bootErr = xpcall(function()
 		CooldownSeconds = tonumber(userCfg.CooldownSeconds) or 20,
 		MinRoundSeconds = tonumber(userCfg.MinRoundSeconds) or 15,
 		RewardWaitSeconds = tonumber(userCfg.RewardWaitSeconds) or 3.5,
+		ExpGraceSeconds = tonumber(userCfg.ExpGraceSeconds) or 3.5,
 		MaskStyle = userCfg.MaskStyle or "edge",            -- "edge" (K***E) | "half" (Ki***) | "full" (******)
-		EventCurrency = userCfg.EventCurrency or "Tickets", -- "Tickets" (141) | "Points" (35)
+		EventCurrency = userCfg.EventCurrency or "Tickets", -- "Tickets" (Stars) | "Points"
 		ShowTotalCash = (userCfg.ShowTotalCash ~= false),
 		ShowRoundDuration = (userCfg.ShowRoundDuration ~= false),
 		ShowProgressBar = (userCfg.ShowProgressBar ~= false),
 		ShowExtraStats = (userCfg.ShowExtraStats ~= false),
 		ShowSessionTotals = (userCfg.ShowSessionTotals ~= false),
 		Colors = {
-			Running = userColors.Running or 0x34D399, -- Emerald sleek (aktif/test)
+			Running = userColors.Running or 0x34D399, -- Emerald (aktif / reload)
 			Round = userColors.Round or 0xD4D4D8,     -- Platinum silver (round selesai)
 			LevelUp = userColors.LevelUp or 0xF5C542, -- Gold (level up)
 		},
@@ -112,6 +132,7 @@ local okBoot, bootErr = xpcall(function()
 
 	-- // Path Terkunci (Evade v51.2.6)
 	local PATHS = {
+		LevelFolder = { "HomePage", "Root", "Bottom", "Level" },
 		Level = { "HomePage", "Root", "Bottom", "Level", "Level" },
 		Experience = { "HomePage", "Root", "Bottom", "Level", "Experience" },
 		Tokens = { "HomePage", "Root", "Bottom", "Left", "Tokens", "Pill", "Body", "Amount" },
@@ -141,7 +162,7 @@ local okBoot, bootErr = xpcall(function()
 	local roundStartTime = os.clock()
 	local notInRoundStreak = 0
 	local processingRoundEnd = false
-	local baseline = nil
+	local lastReportedStats = nil
 
 	local session = {
 		rounds = 0,
@@ -164,8 +185,8 @@ local okBoot, bootErr = xpcall(function()
 	-- // In-Game Toast Notification (iOS Dark Glassmorphism)
 	local ACCENTS = {
 		active = Color3.fromRGB(52, 211, 153),
+		reload = Color3.fromRGB(96, 165, 250),
 		success = Color3.fromRGB(52, 211, 153),
-		warning = Color3.fromRGB(251, 191, 36),
 		round = Color3.fromRGB(229, 231, 235),
 		levelup = Color3.fromRGB(245, 197, 66),
 		error = Color3.fromRGB(248, 113, 113),
@@ -173,16 +194,16 @@ local okBoot, bootErr = xpcall(function()
 
 	local BADGES = {
 		active = "LIVE",
+		reload = "RLD",
 		success = "SENT",
-		warning = "LOCK",
 		round = "DONE",
 		levelup = "LVL+",
 		error = "ERR",
 	}
 
 	local function ensureToastGui()
-		if toastGui and toastGui.Parent then
-			return toastGui
+		if state.toastGui and state.toastGui.Parent then
+			return state.toastGui
 		end
 		local gui = Instance.new("ScreenGui")
 		gui.Name = "EvadeWebhookToastUI"
@@ -214,12 +235,12 @@ local okBoot, bootErr = xpcall(function()
 			gui.Parent = PlayerGui
 		end
 
-		toastGui = gui
+		state.toastGui = gui
 		return gui
 	end
 
 	local function showToast(kind, title, subtitle, duration)
-		if not CONFIG.ShowGameNotif or not state.running then
+		if not CONFIG.ShowGameNotif or not isAlive() then
 			return
 		end
 		duration = duration or 3.5
@@ -261,7 +282,6 @@ local okBoot, bootErr = xpcall(function()
 				stroke.Parent = card
 
 				local dot = Instance.new("Frame")
-				dot.Name = "StatusDot"
 				dot.AnchorPoint = Vector2.new(0, 0.5)
 				dot.Size = UDim2.new(0, 7, 0, 7)
 				dot.Position = UDim2.new(0, 14, 0.5, 0)
@@ -275,7 +295,6 @@ local okBoot, bootErr = xpcall(function()
 				dotCorner.Parent = dot
 
 				local badge = Instance.new("Frame")
-				badge.Name = "Badge"
 				badge.AnchorPoint = Vector2.new(1, 0.5)
 				badge.Size = UDim2.new(0, 42, 0, 20)
 				badge.Position = UDim2.new(1, -12, 0.5, 0)
@@ -337,7 +356,7 @@ local okBoot, bootErr = xpcall(function()
 				TweenService:Create(subLbl, inInfo, { TextTransparency = 0 }):Play()
 
 				task.wait(duration)
-				if myToken ~= toastToken or not card.Parent then
+				if myToken ~= toastToken or not card.Parent or not isAlive() then
 					return
 				end
 
@@ -361,7 +380,6 @@ local okBoot, bootErr = xpcall(function()
 		end)
 	end
 
-	-- Ekspose agar eksekusi ganda bisa memicu toast peringatan tanpa buat instance baru
 	state.notify = showToast
 
 	-- // Helper GUI Path
@@ -464,6 +482,9 @@ local okBoot, bootErr = xpcall(function()
 			return nil, nil
 		end
 		local clean = stripRichText(raw)
+		if clean:find(":", 1, true) then
+			return nil, nil
+		end
 		local curStr, maxStr = clean:match("([%d,%.]+[KkMmBb]?)%s*/%s*([%d,%.]+[KkMmBb]?)")
 		if not curStr or not maxStr then
 			return nil, nil
@@ -597,10 +618,101 @@ local okBoot, bootErr = xpcall(function()
 		return (ok and result) or "***"
 	end
 
-	-- // Baca Stats Langsung dari Path Resmi
+	-- // Baca EXP Utama + Descendant (mis. child .Face)
+	local function readPrimaryExp()
+		local lbl = getTextLabel(PATHS.Experience)
+		if lbl then
+			local raw = stripRichText(lbl.Text)
+			local c, m = parseExpPair(raw)
+			if c and m then
+				return c, m, "HomePage.Level.Experience", raw
+			end
+		end
+
+		local folder = findByPath(PlayerGui, PATHS.LevelFolder)
+		if folder then
+			for _, desc in ipairs(folder:GetDescendants()) do
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					local raw = stripRichText(desc.Text)
+					local c, m = parseExpPair(raw)
+					if c and m then
+						return c, m, "HomePage.Level." .. desc.Name, raw
+					end
+				end
+			end
+		end
+		return nil, nil, nil, nil
+	end
+
+	-- // Fallback: cari label EXP lain yang memakai expMax yang sama (dipanggil HANYA saat round end & EXP == 0)
+	local IGNORE_GUI_PARTS = {
+		"inventorypage", "shoppage", "eventpage", "missionspage", "medalpage",
+		"chat", "touchgui", "leaderboard", "characterview", "upgrades",
+		"levelbar", "evadewebhooktoastui", "freecam",
+	}
+
+	local function isIgnoredExpPath(fullLower)
+		for _, bad in ipairs(IGNORE_GUI_PARTS) do
+			if fullLower:find(bad, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function findAlternateExpLabel(expectedMax, currentCur)
+		if not expectedMax or expectedMax <= 0 then
+			return nil, nil, nil, nil
+		end
+		local okD, descs = pcall(function()
+			return PlayerGui:GetDescendants()
+		end)
+		if not okD or not descs then
+			return nil, nil, nil, nil
+		end
+
+		local bestCur, bestMax, bestSrc, bestRaw
+		for _, obj in ipairs(descs) do
+			if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+				local raw = stripRichText(obj.Text)
+				if raw ~= "" and #raw <= 32 and raw:find("/", 1, true) then
+					local c, m = parseExpPair(raw)
+					if c and m and m == expectedMax and (currentCur == nil or c > currentCur) then
+						local fullName = obj:GetFullName()
+						local lower = fullName:lower()
+						if not isIgnoredExpPath(lower) and not lower:find("homepage.root.bottom.level.experience", 1, true) then
+							if not bestCur or c > bestCur then
+								bestCur, bestMax, bestSrc, bestRaw = c, m, fullName, raw
+							end
+						end
+					end
+				end
+			end
+		end
+		return bestCur, bestMax, bestSrc, bestRaw
+	end
+
+	-- // Pantau perubahan langsung pada TextLabel Experience (diagnostic + tangkap angka live)
+	local hookedExpLabel = nil
+	local function ensureExpListener()
+		local lbl = getTextLabel(PATHS.Experience)
+		if lbl and lbl ~= hookedExpLabel then
+			hookedExpLabel = lbl
+			addConnection(lbl:GetPropertyChangedSignal("Text"):Connect(function()
+				if not isAlive() then
+					return
+				end
+				if CONFIG.DebugMode then
+					log("EXP HUD berubah ->", stripRichText(lbl.Text))
+				end
+			end))
+		end
+	end
+
+	-- // Baca Stats Lengkap
 	local function readStats()
-		local expText = getText(PATHS.Experience)
-		local expCur, expMax = parseExpPair(expText)
+		ensureExpListener()
+		local expCur, expMax, expSrc, expRaw = readPrimaryExp()
 
 		local verRaw = getText(PATHS.Version)
 		local version = verRaw and (verRaw:match("([%d%.]+)") or verRaw) or nil
@@ -609,6 +721,8 @@ local okBoot, bootErr = xpcall(function()
 			level = parseNumber(getText(PATHS.Level)),
 			expCur = expCur,
 			expMax = expMax,
+			expSrc = expSrc,
+			expRaw = expRaw,
 			tokens = parseNumber(getText(PATHS.Tokens, PATHS.TokensFallback)),
 			points = parseNumber(getText(PATHS.Points, PATHS.PointsFallback)),
 			tickets = parseNumber(getText(PATHS.Tickets)),
@@ -749,7 +863,7 @@ local okBoot, bootErr = xpcall(function()
 		}
 	end
 
-	-- // Kirim Embed Discord (Sleek Dark Card v4.0 + Retry HTTP 429)
+	-- // Kirim Embed Discord (v4.1 + Retry HTTP 429)
 	local function sendWebhook(stats, delta, isTest, durationSec, roundNumber, initialInRound)
 		if not CONFIG.WebhookURL or CONFIG.WebhookURL == "" or not CONFIG.WebhookURL:match("^https?://") then
 			warnLog("WebhookURL kosong/tidak valid. Set getgenv().EvadeWebhook terlebih dahulu.")
@@ -768,7 +882,9 @@ local okBoot, bootErr = xpcall(function()
 
 		local title, embedColor
 		if isTest then
-			title = "〔 🟢 〕 SCRIPT SEDANG BERJALAN"
+			title = isReExecute
+				and ("〔 🔄 〕 SCRIPT DI-RELOAD  •  v" .. state.version)
+				or "〔 🟢 〕 SCRIPT SEDANG BERJALAN"
 			embedColor = CONFIG.Colors.Running
 		elseif leveledUp then
 			title = "〔 🎉 〕 LEVEL UP!  •  ROUND #" .. tostring(roundNumber)
@@ -783,7 +899,7 @@ local okBoot, bootErr = xpcall(function()
 		}
 		if isTest then
 			local posText = initialInRound and "Sedang di Round" or "Lobby / Menu"
-			table.insert(descLines, "> **Status**  ·  🟢 `Aktif · " .. posText .. "`  •  🛡️ `Anti-Double ON`")
+			table.insert(descLines, "> **Status**  ·  🟢 `Aktif · " .. posText .. "`  •  🔄 `Re-Execute ON`")
 			table.insert(descLines, "> **Game**    ·  `" .. (stats.version and ("Evade v" .. stats.version) or "Evade") .. "`  •  **Tracker** · `v" .. state.version .. "`")
 		else
 			if CONFIG.ShowRoundDuration then
@@ -795,7 +911,7 @@ local okBoot, bootErr = xpcall(function()
 		end
 		table.insert(descLines, "━━━━━━━━━━━━━━━━━━━━")
 
-		-- Field 1: Level & EXP
+		-- Field 1: Level & EXP (sekarang tampilkan baris Round secara eksplisit)
 		local levelDisplay
 		if leveledUp and delta.prevLevel and stats.level then
 			levelDisplay = "`Lv. " .. tostring(delta.prevLevel) .. "`  ➔  `Lv. " .. tostring(stats.level) .. "`  🔼"
@@ -805,24 +921,24 @@ local okBoot, bootErr = xpcall(function()
 			levelDisplay = "`N/A`"
 		end
 
-		local expDisplay
-		if stats.expCur and stats.expMax then
-			expDisplay = "`" .. formatNumber(stats.expCur) .. " / " .. formatNumber(stats.expMax) .. "`"
-			if delta and delta.exp and delta.exp > 0 then
-				expDisplay = expDisplay .. "  ✨ *(+" .. formatNumber(delta.exp) .. ")*"
-			elseif leveledUp then
-				expDisplay = expDisplay .. "  ✨ *(Level Up)*"
-			end
-		elseif stats.expCur then
-			expDisplay = "`" .. formatNumber(stats.expCur) .. "`"
-		else
-			expDisplay = "`N/A`"
-		end
+		local expTotalDisplay = (stats.expCur and stats.expMax)
+			and ("`" .. formatNumber(stats.expCur) .. " / " .. formatNumber(stats.expMax) .. "`")
+			or (stats.expCur and ("`" .. formatNumber(stats.expCur) .. "`") or "`N/A`")
 
 		local expLines = {
 			"▸ **Level**     :  " .. levelDisplay,
-			"▸ **EXP**       :  " .. expDisplay,
 		}
+		if not isTest then
+			local expRoundStr = formatDelta(delta and delta.exp)
+			if delta and delta.exp and delta.exp > 0 then
+				table.insert(expLines, "▸ **EXP Round** :  `" .. expRoundStr .. "`  ✨")
+			elseif leveledUp then
+				table.insert(expLines, "▸ **EXP Round** :  `" .. expRoundStr .. "`  🔼")
+			else
+				table.insert(expLines, "▸ **EXP Round** :  `" .. expRoundStr .. "`")
+			end
+		end
+		table.insert(expLines, "▸ **EXP Total** :  " .. expTotalDisplay)
 		if stats.expCur and stats.expMax then
 			local remain = math.max(0, stats.expMax - stats.expCur)
 			local nextLvl = stats.level and ("Lv. " .. tostring(stats.level + 1)) or "next level"
@@ -929,7 +1045,7 @@ local okBoot, bootErr = xpcall(function()
 		local okTime, isoTime = pcall(os.date, "!%Y-%m-%dT%H:%M:%SZ")
 		local footerText = isTest
 			and ("🔒 DisplayName disensor · Tanpa Username / UserId · v" .. state.version)
-			or ("🔒 DisplayName disensor · Tanpa Username / UserId · Round #" .. tostring(roundNumber))
+			or ("🔒 DisplayName disensor · Tanpa Username / UserId · Round #" .. tostring(roundNumber) .. " · v" .. state.version)
 
 		local payload = {
 			username = "Evade Tracker",
@@ -959,6 +1075,9 @@ local okBoot, bootErr = xpcall(function()
 		end
 
 		for attempt = 1, 2 do
+			if not isAlive() then
+				return false
+			end
 			local okReq, res = pcall(function()
 				return httpReq({
 					Url = CONFIG.WebhookURL,
@@ -987,9 +1106,9 @@ local okBoot, bootErr = xpcall(function()
 		return false
 	end
 
-	-- // Handler Round Selesai
+	-- // Handler Round Selesai (Polling EXP Diperbaiki + Fallback Scan)
 	local function triggerRoundEnded(reason, requireReward)
-		if not state.running or processingRoundEnd then
+		if not isAlive() or processingRoundEnd then
 			return
 		end
 		local now = os.clock()
@@ -1006,29 +1125,66 @@ local okBoot, bootErr = xpcall(function()
 
 		task.spawn(function()
 			local ok, err = pcall(function()
-				local snapBefore = baseline
+				-- Gunakan lastReportedStats agar reward jeda antar-round tidak hilang
+				local snapBefore = lastReportedStats
 				task.wait(CONFIG.RewardWaitSeconds)
-				if not state.running then
+				if not isAlive() then
 					return
 				end
 
 				local endStats = readStats()
-				for _ = 1, 6 do
-					if not state.running then
+				local pollStart = os.clock()
+				local firstOtherChangeAt = nil
+
+				while isAlive() and (os.clock() - pollStart) < 8.5 do
+					local d = computeDelta(snapBefore, endStats)
+					local expChanged = d.leveledUp or (d.exp ~= nil and d.exp ~= 0)
+					local otherChanged = hasAnyChange(snapBefore, endStats)
+
+					-- Selesai lebih cepat jika EXP & Level sudah berubah normal
+					if expChanged and not (d.exp ~= nil and d.exp < 0 and not d.leveledUp) then
 						break
 					end
-					if hasAnyChange(snapBefore, endStats) then
-						break
+
+					-- Jika Tokens/Tickets/Survivals sudah masuk tapi EXP masih 0, beri grace period tambahan
+					if otherChanged then
+						if not firstOtherChangeAt then
+							firstOtherChangeAt = os.clock()
+						elseif (os.clock() - firstOtherChangeAt) >= CONFIG.ExpGraceSeconds then
+							break
+						end
 					end
+
 					task.wait(0.8)
 					endStats = readStats()
 				end
 
+				if not isAlive() then
+					return
+				end
+
 				local delta = computeDelta(snapBefore, endStats)
+
+				-- Fallback: kalau EXP tetap 0, cek apakah ada TextLabel EXP lain di PlayerGui dengan max sama
+				if (delta.exp == nil or delta.exp == 0) and not delta.leveledUp and endStats.expMax then
+					local altCur, altMax, altSrc, altRaw = findAlternateExpLabel(endStats.expMax, endStats.expCur)
+					if altCur and altMax then
+						log("Fallback EXP ditemukan:", altRaw, "dari", altSrc)
+						endStats.expCur = altCur
+						endStats.expMax = altMax
+						endStats.expSrc = altSrc
+						endStats.expRaw = altRaw
+						delta = computeDelta(snapBefore, endStats)
+					end
+				end
+
+				if (delta.exp == nil or delta.exp == 0) and not delta.leveledUp then
+					log("INFO: EXP HUD mentah =", tostring(endStats.expRaw), "| source =", tostring(endStats.expSrc))
+				end
+
 				if requireReward and not hasAnyPositiveDelta(delta) then
 					log("Transisi tanpa reward baru (" .. tostring(reason) .. "), notif dilewati.")
 				else
-					-- Catat sesi (hanya nilai positif agar total farming tetap bersih)
 					session.rounds = session.rounds + 1
 					if delta.exp and delta.exp > 0 then
 						session.expEarned = session.expEarned + delta.exp
@@ -1049,6 +1205,7 @@ local okBoot, bootErr = xpcall(function()
 					local sent = sendWebhook(endStats, delta, false, elapsed, session.rounds, false)
 					if sent then
 						lastSentTime = os.clock()
+						lastReportedStats = endStats
 						if delta.leveledUp then
 							showToast("levelup", "Level Up! · Round #" .. session.rounds, "Notif dikirim ke Discord.", 4.0)
 						else
@@ -1060,7 +1217,6 @@ local okBoot, bootErr = xpcall(function()
 				end
 
 				if not roundActive then
-					baseline = endStats
 					roundStartTime = os.clock()
 				end
 			end)
@@ -1072,18 +1228,18 @@ local okBoot, bootErr = xpcall(function()
 		end)
 	end
 
-	-- // Inisialisasi: tunggu HUD siap maks 4 detik agar snapshot awal tidak N/A
+	-- // Inisialisasi: tunggu HUD siap maks 4 detik agar snapshot awal lengkap
 	for _ = 1, 8 do
-		if not state.running then
+		if not isAlive() then
 			return
 		end
-		baseline = readStats()
-		if baseline.level ~= nil and baseline.tokens ~= nil then
+		lastReportedStats = readStats()
+		if lastReportedStats.level ~= nil and lastReportedStats.tokens ~= nil then
 			break
 		end
 		task.wait(0.5)
 	end
-	if not state.running then
+	if not isAlive() then
 		return
 	end
 
@@ -1094,21 +1250,20 @@ local okBoot, bootErr = xpcall(function()
 	end
 
 	if CONFIG.DebugMode then
-		log("DEBUG INIT -> Lv:", baseline.level, "| EXP:", baseline.expCur, "/", baseline.expMax, "| Tokens:", baseline.tokens, "| Tickets:", baseline.tickets, "| Points:", baseline.points, "| Survivals:", baseline.survivals, "| Streak:", baseline.streak, "| State:", initState.src)
+		log("DEBUG INIT -> Lv:", lastReportedStats.level, "| EXP:", tostring(lastReportedStats.expRaw), "| Src:", tostring(lastReportedStats.expSrc), "| Tokens:", lastReportedStats.tokens, "| Tickets:", lastReportedStats.tickets, "| Points:", lastReportedStats.points, "| Survivals:", lastReportedStats.survivals, "| Streak:", lastReportedStats.streak, "| State:", initState.src)
 	end
 
-	-- Notifikasi in-game bahwa script sedang berjalan
-	showToast(
-		"active",
-		"Evade Tracker Aktif",
-		"Memantau round · Anti-double ON",
-		4.5
-	)
+	-- Notifikasi in-game
+	if isReExecute then
+		showToast("reload", "Evade Tracker Di-reload", "Versi v" .. state.version .. " aktif · siap pantau.", 4.0)
+	else
+		showToast("active", "Evade Tracker Aktif", "Versi v" .. state.version .. " · memantau round.", 4.0)
+	end
 
-	-- Notifikasi Discord startup ("SCRIPT SEDANG BERJALAN")
+	-- Notifikasi Discord startup / reload
 	if CONFIG.TestOnStart then
 		task.spawn(function()
-			local ok = sendWebhook(baseline, nil, true, nil, 0, initState.inRound)
+			local ok = sendWebhook(lastReportedStats, nil, true, nil, 0, initState.inRound)
 			if not ok then
 				showToast("error", "Webhook Gagal Terhubung", "Cek URL getgenv().EvadeWebhook.", 4.0)
 			end
@@ -1117,7 +1272,7 @@ local okBoot, bootErr = xpcall(function()
 
 	-- // Main Loop (1 detik sekali, hemat CPU/baterai mobile)
 	task.spawn(function()
-		while state.running do
+		while isAlive() do
 			local st = readRoundState()
 
 			if st.inRound then
@@ -1125,7 +1280,7 @@ local okBoot, bootErr = xpcall(function()
 				if not roundActive then
 					roundActive = true
 					roundStartTime = os.clock()
-					baseline = readStats()
+					-- JANGAN timpa lastReportedStats di sini agar hadiah jeda antar-round tetap terhitung
 					log("Round mulai (" .. st.src .. ")")
 				end
 			elseif roundActive then
@@ -1142,7 +1297,7 @@ local okBoot, bootErr = xpcall(function()
 					and (os.clock() - roundStartTime) >= CONFIG.MinRoundSeconds
 				then
 					local nowStats = readStats()
-					local d = computeDelta(baseline, nowStats)
+					local d = computeDelta(lastReportedStats, nowStats)
 					local survUp = (d.survivals ~= nil and d.survivals > 0)
 					local expAndCashUp = (d.tokens ~= nil and d.tokens > 0) and (d.leveledUp or (d.exp ~= nil and d.exp > 0))
 					if survUp or expAndCashUp then
@@ -1159,12 +1314,11 @@ local okBoot, bootErr = xpcall(function()
 		end
 	end)
 
-	log("Aktif (v4.0 — Evade v51.2.6 locked, anti-double ON). Menunggu round selesai...")
+	log("Aktif (v4.1 — re-execute ON, EXP grace polling ON). Menunggu round selesai...")
 end, function(err)
 	return debug.traceback(tostring(err), 2)
 end)
 
--- Jika gagal saat startup, lepas lock agar user bisa eksekusi ulang
 if not okBoot then
 	warnLog("Gagal startup:", bootErr)
 	pcall(state.cleanup)
