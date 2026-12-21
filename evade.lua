@@ -1,7 +1,7 @@
--- // Evade Winter Event 2026 — Round Webhook Notifier (v4.2)
--- // Verified paths for Evade Version 51.2.6
--- // Features: Auto Re-Execute, Multi-Instance Path Collector (anti-stale duplicate),
--- //           Upgraded EXP Fallback + Label Cache, In-Game Toast, Session Tracker
+-- // Evade Winter Event 2026 — Round Webhook Notifier (v5.0)
+-- // Direct API: ReplicatedStorage.Client.Services.UserData (Progression, Currency, Counters, Event, Multipliers)
+-- // Fallback  : Locked UI Paths (Evade v51.2.6)
+-- // Features  : Instant Live EXP & Stats, Auto Re-Execute, In-Game Toast, Multipliers Info, Session Tracker
 -- // GitHub-Safe: Webhook URL diambil dari getgenv().EvadeWebhook
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -10,7 +10,7 @@ local RUN_ID_KEY = "_EvadeWebhookRunId"
 
 local userCfg = (type(env.EvadeWebhookConfig) == "table" and env.EvadeWebhookConfig) or {}
 
--- // RE-EXECUTE: Hentikan & bersihkan instance lama (support v3.0 - v4.2)
+-- // RE-EXECUTE: Hentikan & bersihkan instance lama (support v3.0 - v5.0)
 local existingState = env[STATE_KEY]
 local isReExecute = (existingState ~= nil)
 if existingState and type(existingState.cleanup) == "function" then
@@ -25,7 +25,7 @@ env[RUN_ID_KEY] = myRunId
 local state = {
 	running = true,
 	runId = myRunId,
-	version = "4.2",
+	version = "5.0",
 	startedAt = os.clock(),
 	connections = {},
 	toastGui = nil,
@@ -76,7 +76,7 @@ end
 env._EvadeWebhookCleanup = state.cleanup
 
 if isReExecute then
-	log("Re-execute terdeteksi -> reload v4.2 (run #" .. tostring(myRunId) .. ")...")
+	log("Re-execute terdeteksi -> reload v5.0 (run #" .. tostring(myRunId) .. ")...")
 end
 
 local toastToken = 0
@@ -90,6 +90,7 @@ local okBoot, bootErr = xpcall(function()
 	end
 
 	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
 	local HttpService = game:GetService("HttpService")
 	local TweenService = game:GetService("TweenService")
 
@@ -112,11 +113,10 @@ local okBoot, bootErr = xpcall(function()
 		WebhookURL = userCfg.WebhookURL or env.EvadeWebhook or "",
 		TestOnStart = (userCfg.TestOnStart ~= false),
 		ShowGameNotif = (userCfg.ShowGameNotif ~= false),
-		ShowExpSource = (userCfg.ShowExpSource == true), -- true jika ingin lihat sumber path EXP di embed
 		DebugMode = (userCfg.DebugMode == true),
 		CooldownSeconds = tonumber(userCfg.CooldownSeconds) or 20,
 		MinRoundSeconds = tonumber(userCfg.MinRoundSeconds) or 15,
-		RewardWaitSeconds = tonumber(userCfg.RewardWaitSeconds) or 3.5,
+		RewardWaitSeconds = tonumber(userCfg.RewardWaitSeconds) or 2.5,
 		ExpGraceSeconds = tonumber(userCfg.ExpGraceSeconds) or 3.5,
 		MaskStyle = userCfg.MaskStyle or "edge",            -- "edge" (K***E) | "half" (Ki***) | "full" (******)
 		EventCurrency = userCfg.EventCurrency or "Tickets", -- "Tickets" (Stars) | "Points"
@@ -125,6 +125,7 @@ local okBoot, bootErr = xpcall(function()
 		ShowProgressBar = (userCfg.ShowProgressBar ~= false),
 		ShowExtraStats = (userCfg.ShowExtraStats ~= false),
 		ShowSessionTotals = (userCfg.ShowSessionTotals ~= false),
+		ShowMultipliers = (userCfg.ShowMultipliers ~= false),
 		Colors = {
 			Running = userColors.Running or 0x34D399,
 			Round = userColors.Round or 0xD4D4D8,
@@ -132,9 +133,51 @@ local okBoot, bootErr = xpcall(function()
 		},
 	}
 
-	-- // Path Terkunci (Evade v51.2.6)
+	-- // Load Modul Resmi Evade v51.2.6 (UserData)
+	local function findModule(parts)
+		local cur = ReplicatedStorage
+		for i = 1, #parts do
+			if not cur then
+				return nil
+			end
+			cur = cur:FindFirstChild(parts[i])
+		end
+		return cur
+	end
+
+	local function safeRequire(parts)
+		local m = findModule(parts)
+		if not m or not m:IsA("ModuleScript") then
+			return nil
+		end
+		local ok, res = pcall(require, m)
+		if ok and type(res) == "table" then
+			return res
+		end
+		return nil
+	end
+
+	local MODS = {
+		Progression = safeRequire({ "Client", "Services", "UserData", "Progression" }),
+		Currency = safeRequire({ "Client", "Services", "UserData", "Currency" }),
+		Counters = safeRequire({ "Client", "Services", "UserData", "Counters" }),
+		Event = safeRequire({ "Client", "Services", "UserData", "Event" }),
+		Multipliers = safeRequire({ "Client", "Services", "UserData", "Multipliers" }),
+	}
+
+	log(
+		"Modul UserData ->",
+		"Prog:", tostring(MODS.Progression ~= nil),
+		"| Curr:", tostring(MODS.Currency ~= nil),
+		"| Cnt:", tostring(MODS.Counters ~= nil),
+		"| Ev:", tostring(MODS.Event ~= nil),
+		"| Mult:", tostring(MODS.Multipliers ~= nil)
+	)
+
+	-- // Fallback UI Paths (v51.2.6)
 	local PATHS = {
-		LevelFolder = { "HomePage", "Root", "Bottom", "Level" },
+		Level = { "HomePage", "Root", "Bottom", "Level", "Level" },
+		Experience = { "HomePage", "Root", "Bottom", "Level", "Experience" },
 		Tokens = { "HomePage", "Root", "Bottom", "Left", "Tokens", "Pill", "Body", "Amount" },
 		TokensFallback = { "ShopPage", "Currencies", "Tokens", "Pill", "Body", "Amount" },
 		Points = { "HomePage", "Root", "Bottom", "Left", "Points", "Pill", "Body", "Amount" },
@@ -163,8 +206,6 @@ local okBoot, bootErr = xpcall(function()
 	local notInRoundStreak = 0
 	local processingRoundEnd = false
 	local lastReportedStats = nil
-	local cachedExpLabel = nil
-	local hookedExpLabel = nil
 
 	local session = {
 		rounds = 0,
@@ -384,21 +425,16 @@ local okBoot, bootErr = xpcall(function()
 
 	state.notify = showToast
 
-	-- // Multi-Instance GUI Path Helpers (tangani duplicate HomePage / label)
-	local function collectByPath(root, parts, idx, out)
-		if not root then
-			return
-		end
-		if idx > #parts then
-			table.insert(out, root)
-			return
-		end
-		local target = parts[idx]
-		for _, ch in ipairs(root:GetChildren()) do
-			if ch.Name == target then
-				collectByPath(ch, parts, idx + 1, out)
+	-- // GUI & Formatting Helpers
+	local function findByPath(root, parts)
+		local cur = root
+		for i = 1, #parts do
+			if not cur then
+				return nil
 			end
+			cur = cur:FindFirstChild(parts[i])
 		end
+		return cur
 	end
 
 	local function stripRichText(raw)
@@ -406,6 +442,34 @@ local okBoot, bootErr = xpcall(function()
 			return ""
 		end
 		return (raw:gsub("<[^>]->", ""))
+	end
+
+	local function getTextLabel(parts)
+		local inst = findByPath(PlayerGui, parts)
+		if inst and (inst:IsA("TextLabel") or inst:IsA("TextButton")) then
+			return inst
+		end
+		return nil
+	end
+
+	local function getText(parts, fallbackParts)
+		local lbl = getTextLabel(parts)
+		if lbl then
+			local t = stripRichText(lbl.Text)
+			if t ~= "" then
+				return t
+			end
+		end
+		if fallbackParts then
+			local fb = getTextLabel(fallbackParts)
+			if fb then
+				local t = stripRichText(fb.Text)
+				if t ~= "" then
+					return t
+				end
+			end
+		end
+		return nil
 	end
 
 	local function isVisibleNow(obj)
@@ -424,69 +488,6 @@ local okBoot, bootErr = xpcall(function()
 		return false
 	end
 
-	local function getAllTextObjects(parts)
-		local found = {}
-		collectByPath(PlayerGui, parts, 1, found)
-		local out = {}
-		for _, inst in ipairs(found) do
-			if inst:IsA("TextLabel") or inst:IsA("TextButton") then
-				table.insert(out, inst)
-			end
-		end
-		return out
-	end
-
-	local function getBestLabel(parts)
-		local list = getAllTextObjects(parts)
-		local firstValid = nil
-		for _, lbl in ipairs(list) do
-			if isVisibleNow(lbl) then
-				return lbl
-			end
-			if not firstValid then
-				firstValid = lbl
-			end
-		end
-		return firstValid
-	end
-
-	local function getBestText(parts, fallbackParts)
-		local list = getAllTextObjects(parts)
-		local firstNonEmpty = nil
-		for _, lbl in ipairs(list) do
-			local t = stripRichText(lbl.Text)
-			if t ~= "" then
-				if isVisibleNow(lbl) then
-					return t
-				end
-				if not firstNonEmpty then
-					firstNonEmpty = t
-				end
-			end
-		end
-		if firstNonEmpty then
-			return firstNonEmpty
-		end
-		if fallbackParts then
-			return getBestText(fallbackParts, nil)
-		end
-		return nil
-	end
-
-	local function getShortPath(obj)
-		if not obj then
-			return "nil"
-		end
-		local parts = {}
-		local cur = obj
-		while cur and cur ~= PlayerGui and cur ~= game do
-			table.insert(parts, 1, cur.Name)
-			cur = cur.Parent
-		end
-		return table.concat(parts, ".")
-	end
-
-	-- // Helper Parsing & Formatting
 	local function parseNumber(raw)
 		if type(raw) == "number" then
 			return math.floor(raw + 0.5)
@@ -523,7 +524,6 @@ local okBoot, bootErr = xpcall(function()
 			return nil, nil
 		end
 		local clean = stripRichText(raw)
-		-- Tolak format timer (02:59), tapi tetap izinkan label seperti "EXP: 185/964"
 		if clean:match("%d+:%d+") then
 			return nil, nil
 		end
@@ -533,7 +533,7 @@ local okBoot, bootErr = xpcall(function()
 		end
 		local cur = parseNumber(curStr)
 		local mx = parseNumber(maxStr)
-		if cur and mx and mx > 0 and cur >= 0 and cur <= mx * 1.5 then
+		if cur and mx and mx > 0 and cur >= 0 then
 			return cur, mx
 		end
 		return nil, nil
@@ -660,261 +660,175 @@ local okBoot, bootErr = xpcall(function()
 		return (ok and result) or "***"
 	end
 
-	-- // Filter Path Non-EXP Player (jangan blokir homepage.root.bottom.level.experience / .Face!)
-	local IGNORE_EXP_SUBSTRINGS = {
-		"inventorypage", "characterview", "upgrades", "itempanel",
-		"shoppage", "eventpage", "missionspage", "medalpage",
-		"leaderboard", "chat", "touchgui", "evadewebhooktoastui",
-		"freecam", "pagetabs", "purchaseprompt", "rewardprompt",
-		"preRound", "preround", "queue",
-	}
-
-	local IGNORE_EXP_WORDS = {
-		"player", "alive", "hp", "health", "ammo", "stamina",
-		"fps", "ping", "memory", "distance", "timer", "survival",
-		"owned", "mission", "quest", "speed", "damage",
-	}
-
-	local function isIgnoredExpPath(fullLower)
-		for _, bad in ipairs(IGNORE_EXP_SUBSTRINGS) do
-			if fullLower:find(bad, 1, true) then
-				return true
-			end
+	-- // Reader Helper dari Modul UserData Resmi
+	local function callMod(mod, fnName, ...)
+		if not mod or type(mod[fnName]) ~= "function" then
+			return false, nil
 		end
-		for _, word in ipairs(IGNORE_EXP_WORDS) do
-			if fullLower:find(word, 1, true) then
-				return true
-			end
+		local ok, res = pcall(mod[fnName], ...)
+		if ok then
+			return true, res
 		end
-		return false
+		return false, nil
 	end
 
-	local function isBetterExpCandidate(a, b, refMax)
-		if not b then
-			return true
-		end
-		-- Sama-sama punya max sama: selalu utamakan nilai EXP lebih besar (cegah ketarik label bayangan/lama)
-		if a.max == b.max then
-			if a.cur ~= b.cur then
-				return a.cur > b.cur
-			end
-			if a.vis ~= b.vis then
-				return a.vis
-			end
-			if a.isDirect ~= b.isDirect then
-				return a.isDirect
-			end
-			return false
-		end
-		-- Beda max (kemungkinan level up): utamakan yang visible dan dalam rentang wajar (1x - 2.5x refMax)
-		if refMax and refMax > 0 then
-			local aOk = (a.max >= refMax and a.max <= refMax * 2.5)
-			local bOk = (b.max >= refMax and b.max <= refMax * 2.5)
-			if aOk ~= bOk then
-				return aOk
-			end
-		end
-		if a.vis ~= b.vis then
-			return a.vis
-		end
-		return a.max > b.max
-	end
-
-	local function hookExpObject(obj)
-		if obj and obj ~= hookedExpLabel and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
-			hookedExpLabel = obj
-			addConnection(obj:GetPropertyChangedSignal("Text"):Connect(function()
-				if isAlive() and CONFIG.DebugMode then
-					log("EXP HUD berubah [" .. getShortPath(obj) .. "] ->", stripRichText(obj.Text))
-				end
-			end))
-		end
-	end
-
-	-- // Baca Level & EXP Terbaik dari Semua Copy HomePage.Root.Bottom.Level + cachedExpLabel
-	local function readLevelAndExp(refMax)
-		local levelFolders = {}
-		collectByPath(PlayerGui, PATHS.LevelFolder, 1, levelFolders)
-
-		local bestLevel, bestLevelVis = nil, false
-		local bestExp = nil
-
-		for _, folder in ipairs(levelFolders) do
-			local descs = folder:GetDescendants()
-			for _, obj in ipairs(descs) do
-				if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-					local raw = stripRichText(obj.Text)
-					if raw ~= "" and #raw <= 48 then
-						local vis = isVisibleNow(obj)
-						local c, m = parseExpPair(raw)
-						if c and m then
-							local cand = {
-								cur = c,
-								max = m,
-								vis = vis,
-								raw = raw,
-								src = getShortPath(obj),
-								isDirect = (obj.Name == "Experience" or (obj.Parent and obj.Parent.Name == "Experience")),
-								obj = obj,
-							}
-							if isBetterExpCandidate(cand, bestExp, refMax) then
-								bestExp = cand
-							end
-						elseif not raw:find("/", 1, true) and not raw:match("%d+:%d+") and raw:match("%d") then
-							local pName = obj.Parent and obj.Parent.Name or ""
-							local isLvlLabel = (obj.Name == "Level")
-								or (pName == "Level" and (obj.Name == "Face" or obj.Name == "Label" or obj.Name == "Text"))
-							if isLvlLabel then
-								local lv = parseNumber(raw)
-								if lv and lv > 0 and lv < 10000 then
-									if bestLevel == nil
-										or (vis and not bestLevelVis)
-										or (vis == bestLevelVis and lv > bestLevel)
-									then
-										bestLevel = lv
-										bestLevelVis = vis
-									end
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-
-		-- Cek juga label alternatif yang sebelumnya sudah ditemukan & di-cache
-		if cachedExpLabel and cachedExpLabel.Parent then
-			local raw = stripRichText(cachedExpLabel.Text)
-			local c, m = parseExpPair(raw)
-			if c and m then
-				local cand = {
-					cur = c,
-					max = m,
-					vis = isVisibleNow(cachedExpLabel),
-					raw = raw,
-					src = getShortPath(cachedExpLabel),
-					isDirect = false,
-					obj = cachedExpLabel,
-				}
-				if isBetterExpCandidate(cand, bestExp, refMax) then
-					bestExp = cand
-				end
-			else
-				cachedExpLabel = nil
-			end
-		else
-			cachedExpLabel = nil
-		end
-
-		if bestExp and bestExp.obj then
-			hookExpObject(bestExp.obj)
-		end
-
-		return bestLevel, bestExp
-	end
-
-	-- // Global Scan PlayerGui untuk menemukan label EXP yang lebih tinggi (duplikat / .Face / ScreenGui lain)
-	local function scanBestGlobalExp(refMax, refCur, debugDump)
-		local okD, descs = pcall(function()
-			return PlayerGui:GetDescendants()
-		end)
-		if not okD or not descs then
+	local function lookupCI(tbl, targetKeys)
+		if type(tbl) ~= "table" then
 			return nil
 		end
-
-		local best = nil
-		local dumped = debugDump and {} or nil
-
-		for _, obj in ipairs(descs) do
-			if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-				local raw = stripRichText(obj.Text)
-				if raw ~= "" and #raw <= 40 and raw:find("/", 1, true) then
-					local c, m = parseExpPair(raw)
-					if c and m and m >= 50 then
-						local shortPath = getShortPath(obj)
-						local lower = shortPath:lower()
-						local vis = isVisibleNow(obj)
-						if dumped then
-							table.insert(dumped, (vis and "[V] " or "[H] ") .. shortPath .. " => " .. raw)
-						end
-						if not isIgnoredExpPath(lower) then
-							local isSameMaxUpgrade = (refMax and m == refMax and c > (refCur or -1))
-							local isLevelUpCandidate = (refMax and vis and m > refMax and m <= refMax * 2.5
-								and (lower:find("level", 1, true) or lower:find("exp", 1, true) or lower:find("xp", 1, true)))
-							local isUnknownFallback = (not refMax and vis
-								and (lower:find("level", 1, true) or lower:find("exp", 1, true) or lower:find("xp", 1, true)))
-
-							if isSameMaxUpgrade or isLevelUpCandidate or isUnknownFallback then
-								local cand = {
-									cur = c,
-									max = m,
-									vis = vis,
-									raw = raw,
-									src = shortPath,
-									isDirect = (obj.Name == "Experience" or (obj.Parent and obj.Parent.Name == "Experience")),
-									obj = obj,
-								}
-								if isBetterExpCandidate(cand, best, refMax) then
-									best = cand
-								end
-							end
-						end
-					end
+		for _, want in ipairs(targetKeys) do
+			local wantL = string.lower(want)
+			for k, v in pairs(tbl) do
+				if type(v) == "number" and string.lower(tostring(k)) == wantL then
+					return v
 				end
 			end
 		end
-
-		if dumped and #dumped > 0 then
-			log("Daftar semua label angka/max di PlayerGui (" .. #dumped .. "):")
-			for i = 1, math.min(#dumped, 15) do
-				log("  •", dumped[i])
-			end
-		end
-
-		return best
+		return nil
 	end
 
-	-- // Baca Stats Lengkap
-	local function readStats(allowGlobalScan)
-		local refMax = lastReportedStats and lastReportedStats.expMax or nil
-		local refCur = lastReportedStats and lastReportedStats.expCur or nil
+	local function readStats()
+		local s = {
+			level = nil,
+			expCur = nil,
+			expMax = nil,
+			xpToNext = nil,
+			tokens = nil,
+			points = nil,
+			tickets = nil,
+			vouchers = nil,
+			survivals = nil,
+			streak = nil,
+			expMult = nil,
+			tokensMult = nil,
+			eventTier = nil,
+			version = nil,
+			dataSource = "UI",
+		}
 
-		local level, expCand = readLevelAndExp(refMax)
-
-		if allowGlobalScan then
-			local scanRefMax = (expCand and expCand.max) or refMax
-			local scanRefCur = (expCand and expCand.cur) or refCur or 0
-			if refMax and scanRefMax == refMax and refCur and refCur > scanRefCur then
-				scanRefCur = refCur
-			end
-			local alt = scanBestGlobalExp(scanRefMax, scanRefCur, CONFIG.DebugMode)
-			if alt and (not expCand or isBetterExpCandidate(alt, expCand, scanRefMax)) then
-				if not expCand or alt.cur ~= expCand.cur or alt.max ~= expCand.max then
-					log("EXP live ditemukan:", alt.raw, "dari", alt.src)
+		-- 1. PROGRESSION (Utama: Direct Module API)
+		local prog = MODS.Progression
+		if prog then
+			local okGet, pTbl = callMod(prog, "Get")
+			if okGet and type(pTbl) == "table" then
+				if type(pTbl.XP) == "number" then
+					s.expCur = math.floor(pTbl.XP + 0.5)
+					s.dataSource = "API"
 				end
-				expCand = alt
-				cachedExpLabel = alt.obj
-				hookExpObject(alt.obj)
+				if type(pTbl.Level) == "number" then
+					s.level = math.floor(pTbl.Level + 0.5)
+					s.dataSource = "API"
+				end
+			end
+			if s.expCur == nil then
+				local ok, v = callMod(prog, "XP")
+				if ok and type(v) == "number" then
+					s.expCur = math.floor(v + 0.5)
+					s.dataSource = "API"
+				end
+			end
+			if s.level == nil then
+				local ok, v = callMod(prog, "Level")
+				if ok and type(v) == "number" then
+					s.level = math.floor(v + 0.5)
+					s.dataSource = "API"
+				end
+			end
+			local okReq, req = callMod(prog, "RequiredXP")
+			if okReq and type(req) == "number" and req > 0 then
+				s.expMax = math.floor(req + 0.5)
+			end
+			local okNext, nxt = callMod(prog, "XPToNextLevel")
+			if okNext and type(nxt) == "number" and nxt >= 0 then
+				s.xpToNext = math.floor(nxt + 0.5)
 			end
 		end
 
-		local verRaw = getBestText(PATHS.Version)
-		local version = verRaw and (verRaw:match("([%d%.]+)") or verRaw) or nil
+		-- 2. CURRENCY (Direct Module API)
+		local curr = MODS.Currency
+		if curr then
+			local okAll, cTbl = callMod(curr, "All")
+			if okAll and type(cTbl) == "table" then
+				s.tokens = lookupCI(cTbl, { "Tokens", "Cash", "Money" })
+				s.points = lookupCI(cTbl, { "Points", "Point" })
+				s.tickets = lookupCI(cTbl, { "Tickets", "Stars", "WinterStars", "EventCurrency" })
+				s.vouchers = lookupCI(cTbl, { "Vouchers", "Voucher" })
+			end
+			if s.tokens == nil then
+				local ok, v = callMod(curr, "Balance", "Tokens")
+				if ok and type(v) == "number" then s.tokens = math.floor(v + 0.5) end
+			end
+			if s.points == nil then
+				local ok, v = callMod(curr, "Balance", "Points")
+				if ok and type(v) == "number" then s.points = math.floor(v + 0.5) end
+			end
+			if s.tickets == nil then
+				local ok, v = callMod(curr, "Balance", "Tickets")
+				if ok and type(v) == "number" then s.tickets = math.floor(v + 0.5) end
+			end
+		end
 
-		return {
-			level = level,
-			expCur = expCand and expCand.cur or nil,
-			expMax = expCand and expCand.max or nil,
-			expSrc = expCand and expCand.src or nil,
-			expRaw = expCand and expCand.raw or nil,
-			tokens = parseNumber(getBestText(PATHS.Tokens, PATHS.TokensFallback)),
-			points = parseNumber(getBestText(PATHS.Points, PATHS.PointsFallback)),
-			tickets = parseNumber(getBestText(PATHS.Tickets)),
-			vouchers = parseNumber(getBestText(PATHS.Vouchers)),
-			survivals = parseNumber(getBestText(PATHS.Survivals)),
-			streak = parseNumber(getBestText(PATHS.Streak)),
-			version = version,
-		}
+		-- 3. COUNTERS (Direct Module API)
+		local cnt = MODS.Counters
+		if cnt then
+			local okAll, cntTbl = callMod(cnt, "All")
+			if okAll and type(cntTbl) == "table" then
+				s.survivals = lookupCI(cntTbl, { "Survivals", "Survival" })
+				s.streak = lookupCI(cntTbl, { "Streak", "WinStreak", "SurvivalStreak" })
+			end
+		end
+
+		-- 4. EVENT & MULTIPLIERS
+		if MODS.Event then
+			local okT, tier = callMod(MODS.Event, "GetProgressTier")
+			if okT and type(tier) == "number" then
+				s.eventTier = tier
+			end
+		end
+		if MODS.Multipliers then
+			local okM, mTbl = callMod(MODS.Multipliers, "GetAll")
+			if okM and type(mTbl) == "table" then
+				if type(mTbl.Experience) == "table" and type(mTbl.Experience.total) == "number" then
+					s.expMult = mTbl.Experience.total
+				end
+				if type(mTbl.Tokens) == "table" and type(mTbl.Tokens.total) == "number" then
+					s.tokensMult = mTbl.Tokens.total
+				end
+			end
+		end
+
+		-- 5. FALLBACK UI (jika ada field yang belum terbaca dari modul)
+		if s.expCur == nil or s.expMax == nil then
+			local c, m = parseExpPair(getText(PATHS.Experience))
+			if s.expCur == nil and c ~= nil then s.expCur = c end
+			if s.expMax == nil and m ~= nil then s.expMax = m end
+		end
+		if s.level == nil then
+			s.level = parseNumber(getText(PATHS.Level))
+		end
+		if s.tokens == nil then
+			s.tokens = parseNumber(getText(PATHS.Tokens, PATHS.TokensFallback))
+		end
+		if s.points == nil then
+			s.points = parseNumber(getText(PATHS.Points, PATHS.PointsFallback))
+		end
+		if s.tickets == nil then
+			s.tickets = parseNumber(getText(PATHS.Tickets))
+		end
+		if s.vouchers == nil then
+			s.vouchers = parseNumber(getText(PATHS.Vouchers))
+		end
+		if s.survivals == nil then
+			s.survivals = parseNumber(getText(PATHS.Survivals))
+		end
+		if s.streak == nil then
+			s.streak = parseNumber(getText(PATHS.Streak))
+		end
+
+		local verRaw = getText(PATHS.Version)
+		s.version = verRaw and (verRaw:match("([%d%.]+)") or verRaw) or nil
+
+		return s
 	end
 
 	-- // Hitung Selisih Sebelum vs Sesudah Round
@@ -951,7 +865,6 @@ local okBoot, bootErr = xpcall(function()
 				d.exp = (before.expMax - before.expCur) + after.expCur
 			end
 		elseif before.expMax ~= nil and after.expMax ~= nil and after.expMax > before.expMax then
-			-- Fallback jika teks Level telat naik tapi expMax sudah pindah ke level baru
 			d.leveledUp = true
 			if before.expCur ~= nil and after.expCur ~= nil then
 				d.exp = (before.expMax - before.expCur) + after.expCur
@@ -989,14 +902,14 @@ local okBoot, bootErr = xpcall(function()
 
 	-- // Deteksi Status Round dari UI Resmi v51.2.6
 	local function readRoundState()
-		local interAbout = getBestLabel(PATHS.IntermissionAbout)
-		local interTimer = getBestLabel(PATHS.IntermissionTimer)
-		local specAbout = getBestLabel(PATHS.SpectateAbout)
-		local hudAbout = getBestLabel(PATHS.HudRoundAbout)
-		local hudTimer = getBestLabel(PATHS.HudRoundTimer)
-		local ingameTimer = getBestLabel(PATHS.HudIngameTimer)
-		local normalTitle = getBestLabel(PATHS.NormalRoundTitle)
-		local specialTitle = getBestLabel(PATHS.SpecialRoundTitle)
+		local interAbout = getTextLabel(PATHS.IntermissionAbout)
+		local interTimer = getTextLabel(PATHS.IntermissionTimer)
+		local specAbout = getTextLabel(PATHS.SpectateAbout)
+		local hudAbout = getTextLabel(PATHS.HudRoundAbout)
+		local hudTimer = getTextLabel(PATHS.HudRoundTimer)
+		local ingameTimer = getTextLabel(PATHS.HudIngameTimer)
+		local normalTitle = getTextLabel(PATHS.NormalRoundTitle)
+		local specialTitle = getTextLabel(PATHS.SpecialRoundTitle)
 		local gameHudGui = PlayerGui:FindFirstChild("GameHud")
 		local gameOverlayGui = PlayerGui:FindFirstChild("Game")
 		local homeGui = PlayerGui:FindFirstChild("HomePage")
@@ -1053,7 +966,7 @@ local okBoot, bootErr = xpcall(function()
 		}
 	end
 
-	-- // Kirim Embed Discord (v4.2 + Retry HTTP 429)
+	-- // Kirim Embed Discord (v5.0 Direct API + Retry HTTP 429)
 	local function sendWebhook(stats, delta, isTest, durationSec, roundNumber, initialInRound)
 		if not CONFIG.WebhookURL or CONFIG.WebhookURL == "" or not CONFIG.WebhookURL:match("^https?://") then
 			warnLog("WebhookURL kosong/tidak valid. Set getgenv().EvadeWebhook terlebih dahulu.")
@@ -1074,7 +987,7 @@ local okBoot, bootErr = xpcall(function()
 		if isTest then
 			title = isReExecute
 				and ("〔 🔄 〕 SCRIPT DI-RELOAD  •  v" .. state.version)
-				or "〔 🟢 〕 SCRIPT SEDANG BERJALAN"
+				or ("〔 🟢 〕 SCRIPT SEDANG BERJALAN  •  v" .. state.version)
 			embedColor = CONFIG.Colors.Running
 		elseif leveledUp then
 			title = "〔 🎉 〕 LEVEL UP!  •  ROUND #" .. tostring(roundNumber)
@@ -1085,7 +998,7 @@ local okBoot, bootErr = xpcall(function()
 		end
 
 		local descLines = {
-			"> **Profil**  ·  〔 `" .. maskedProfile .. "` 〕",
+			"> **Profil**  ·  〔 `" .. maskedProfile .. "` 〕  •  **Source** · `" .. (stats.dataSource == "API" and "⚡ Direct API" or "UI Fallback") .. "`",
 		}
 		if isTest then
 			local posText = initialInRound and "Sedang di Round" or "Lobby / Menu"
@@ -1129,16 +1042,13 @@ local okBoot, bootErr = xpcall(function()
 			end
 		end
 		table.insert(expLines, "▸ **EXP Total** :  " .. expTotalDisplay)
-		if stats.expCur and stats.expMax then
-			local remain = math.max(0, stats.expMax - stats.expCur)
+		local remain = stats.xpToNext or ((stats.expCur and stats.expMax) and math.max(0, stats.expMax - stats.expCur) or nil)
+		if remain ~= nil then
 			local nextLvl = stats.level and ("Lv. " .. tostring(stats.level + 1)) or "next level"
 			table.insert(expLines, "▸ **Sisa EXP**  :  `" .. formatNumber(remain) .. "` ke **" .. nextLvl .. "**")
 		end
 		if CONFIG.ShowProgressBar then
 			table.insert(expLines, "▸ **Progress**  :  " .. buildProgressBar(stats.expCur, stats.expMax, 10))
-		end
-		if CONFIG.ShowExpSource and stats.expSrc then
-			table.insert(expLines, "▸ **EXP Src**   :  `" .. tostring(stats.expSrc) .. "`")
 		end
 
 		-- Field 2: Stars / Event Currency
@@ -1152,7 +1062,7 @@ local okBoot, bootErr = xpcall(function()
 		if isTest then
 			starsLines = {
 				"▸ **Total**  :  `" .. formatNumber(evTotal) .. "`",
-				"▸ **Status** :  `Siap Pantau`",
+				"▸ **Tier**   :  `" .. (stats.eventTier and ("Tier " .. tostring(stats.eventTier)) or "Siap Pantau") .. "`",
 			}
 		else
 			starsLines = {
@@ -1201,7 +1111,7 @@ local okBoot, bootErr = xpcall(function()
 			},
 		}
 
-		-- Field 4: Extra stats & ringkasan sesi
+		-- Field 4: Extra stats & multiplier
 		if CONFIG.ShowExtraStats then
 			local otherLabel = usePoints and "Tickets" or "Points"
 			local otherVal = usePoints and stats.tickets or stats.points
@@ -1217,6 +1127,16 @@ local okBoot, bootErr = xpcall(function()
 					formatNumber(stats.streak)
 				),
 			}
+			if CONFIG.ShowMultipliers and (stats.expMult or stats.tokensMult) then
+				table.insert(
+					extraLines,
+					string.format(
+						"▸ **Boost** : `EXP x%.2f`  •  `Tokens x%.2f`",
+						stats.expMult or 1,
+						stats.tokensMult or 1
+					)
+				)
+			end
 			if (not isTest) and CONFIG.ShowSessionTotals and session.rounds > 0 then
 				table.insert(
 					extraLines,
@@ -1324,11 +1244,11 @@ local okBoot, bootErr = xpcall(function()
 					return
 				end
 
-				local endStats = readStats(false)
+				local endStats = readStats()
 				local pollStart = os.clock()
 				local firstOtherChangeAt = nil
 
-				while isAlive() and (os.clock() - pollStart) < 8.5 do
+				while isAlive() and (os.clock() - pollStart) < 7.5 do
 					local d = computeDelta(snapBefore, endStats)
 					local expChanged = d.leveledUp or (d.exp ~= nil and d.exp > 0)
 					local otherChanged = hasAnyChange(snapBefore, endStats)
@@ -1344,8 +1264,8 @@ local okBoot, bootErr = xpcall(function()
 						end
 					end
 
-					task.wait(0.8)
-					endStats = readStats(false)
+					task.wait(0.6)
+					endStats = readStats()
 				end
 
 				if not isAlive() then
@@ -1353,14 +1273,6 @@ local okBoot, bootErr = xpcall(function()
 				end
 
 				local delta = computeDelta(snapBefore, endStats)
-
-				-- Jika EXP tetap <= 0 (stagnan / label duplikat), lakukan global scan PlayerGui
-				if (delta.exp == nil or delta.exp <= 0) and not delta.leveledUp then
-					endStats = readStats(true)
-					delta = computeDelta(snapBefore, endStats)
-					log("EXP setelah global scan:", tostring(endStats.expRaw), "| src:", tostring(endStats.expSrc))
-				end
-
 				if requireReward and not hasAnyPositiveDelta(delta) then
 					log("Transisi tanpa reward baru (" .. tostring(reason) .. "), notif dilewati.")
 				else
@@ -1407,24 +1319,20 @@ local okBoot, bootErr = xpcall(function()
 		end)
 	end
 
-	-- // Inisialisasi: tunggu HUD siap, lalu langsung jalankan global scan EXP 1x agar langsung mengunci label live
-	for _ = 1, 8 do
+	-- // Inisialisasi: tunggu data awal siap
+	for _ = 1, 6 do
 		if not isAlive() then
 			return
 		end
-		lastReportedStats = readStats(false)
-		if lastReportedStats.level ~= nil and lastReportedStats.tokens ~= nil then
+		lastReportedStats = readStats()
+		if lastReportedStats.level ~= nil and lastReportedStats.expCur ~= nil then
 			break
 		end
-		task.wait(0.5)
+		task.wait(0.4)
 	end
 	if not isAlive() then
 		return
 	end
-
-	-- Scan global sekali saat startup agar angka EXP di layar (> 119/964) langsung terkunci
-	lastReportedStats = readStats(true)
-	log("EXP awal terkunci:", tostring(lastReportedStats.expRaw), "| src:", tostring(lastReportedStats.expSrc))
 
 	local initState = readRoundState()
 	if initState.inRound then
@@ -1433,9 +1341,9 @@ local okBoot, bootErr = xpcall(function()
 	end
 
 	if isReExecute then
-		showToast("reload", "Evade Tracker Di-reload", "Versi v" .. state.version .. " aktif · anti-duplikat ON.", 4.0)
+		showToast("reload", "Evade Tracker v5.0 Reload", "Direct UserData API aktif.", 4.0)
 	else
-		showToast("active", "Evade Tracker Aktif", "Versi v" .. state.version .. " · memantau round.", 4.0)
+		showToast("active", "Evade Tracker v5.0 Aktif", "Direct UserData API · memantau round.", 4.0)
 	end
 
 	if CONFIG.TestOnStart then
@@ -1447,7 +1355,7 @@ local okBoot, bootErr = xpcall(function()
 		end)
 	end
 
-	-- // Main Loop (1 detik sekali, hemat CPU/baterai mobile)
+	-- // Main Loop (1 detik sekali, ringan di mobile)
 	task.spawn(function()
 		while isAlive() do
 			local st = readRoundState()
@@ -1471,7 +1379,7 @@ local okBoot, bootErr = xpcall(function()
 					and (os.clock() - lastSentTime) >= CONFIG.CooldownSeconds
 					and (os.clock() - roundStartTime) >= CONFIG.MinRoundSeconds
 				then
-					local nowStats = readStats(false)
+					local nowStats = readStats()
 					local d = computeDelta(lastReportedStats, nowStats)
 					local survUp = (d.survivals ~= nil and d.survivals > 0)
 					local expAndCashUp = (d.tokens ~= nil and d.tokens > 0) and (d.leveledUp or (d.exp ~= nil and d.exp > 0))
@@ -1489,7 +1397,7 @@ local okBoot, bootErr = xpcall(function()
 		end
 	end)
 
-	log("Aktif (v4.2 — multi-instance + EXP fallback locked). Menunggu round selesai...")
+	log("Aktif (v5.0 — Direct UserData API). Menunggu round selesai...")
 end, function(err)
 	return debug.traceback(tostring(err), 2)
 end)
