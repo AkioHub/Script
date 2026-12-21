@@ -1,7 +1,8 @@
--- // Evade Winter Event 2026 — Round Webhook Notifier + Smart Phase Timer + Shader FX (v5.3)
+-- // Evade Winter Event 2026 — Round Webhook Notifier + Smart Phase Timer + Shader FX (v5.4)
 -- // Direct API : ReplicatedStorage.Client.Services.UserData (Progression, Currency, Counters, Event, Multipliers)
--- // Fix v5.3   : Multi-layer Active Round Timer Scanner + Cache (perbaikan --:-- saat ronde berlangsung)
--- // New v5.3   : Glassmorphism Shader Pack (Pantulan Lantai/Langit, Mirror Avatar, Sky, Cuaca, Waktu, DOF Blur)
+-- // Fix v5.4   : Kunci Shared.Popups.Vote(Active).Countdown.Remaining sebagai live timer saat RoundTimer hidden/0:00
+-- //              Blokir ServerGameTime, Fallen (0:59), Rewards (3:00/2:38/0:41), Event timer, & hidden fallback
+-- // Keep v5.3  : Glassmorphism Shader Pack (Pantulan Lantai/Langit, Mirror Avatar, Sky, Cuaca, Waktu, DOF Blur)
 -- // Keep v5.1+ : Stars/Tickets anti-zero fix, Auto Re-Execute, DisplayName Mask, Toast Notif, Full Restore
 -- // GitHub-Safe: Webhook URL diambil dari getgenv().EvadeWebhook
 
@@ -11,7 +12,7 @@ local RUN_ID_KEY = "_EvadeWebhookRunId"
 
 local userCfg = (type(env.EvadeWebhookConfig) == "table" and env.EvadeWebhookConfig) or {}
 
--- // RE-EXECUTE: Hentikan & bersihkan instance lama (support v3.0 - v5.3)
+-- // RE-EXECUTE: Hentikan & bersihkan instance lama (support v3.0 - v5.4)
 local existingState = env[STATE_KEY]
 local isReExecute = (existingState ~= nil)
 if existingState and type(existingState.cleanup) == "function" then
@@ -26,7 +27,7 @@ env[RUN_ID_KEY] = myRunId
 local state = {
 	running = true,
 	runId = myRunId,
-	version = "5.3",
+	version = "5.4",
 	startedAt = os.clock(),
 	connections = {},
 	toastGui = nil,
@@ -90,7 +91,7 @@ end
 env._EvadeWebhookCleanup = state.cleanup
 
 if isReExecute then
-	log("Re-execute terdeteksi -> reload v5.3 (run #" .. tostring(myRunId) .. ")...")
+	log("Re-execute terdeteksi -> reload v5.4 (run #" .. tostring(myRunId) .. ")...")
 end
 
 local toastToken = 0
@@ -204,7 +205,7 @@ local okBoot, bootErr = xpcall(function()
 		"| Mult:", tostring(MODS.Multipliers ~= nil)
 	)
 
-	-- // Locked UI Paths (Evade v51.2.6)
+	-- // Locked UI Paths (Evade v51.2.6 + Verified TimerDebug Paths)
 	local PATHS = {
 		Level = { "HomePage", "Root", "Bottom", "Level", "Level" },
 		Experience = { "HomePage", "Root", "Bottom", "Level", "Experience" },
@@ -218,7 +219,7 @@ local okBoot, bootErr = xpcall(function()
 		Streak = { "HomePage", "Root", "Bottom", "Left", "StreakRow", "Streak", "Pill", "Body", "Amount" },
 		Version = { "Menu", "Version" },
 
-		-- Round State & Timers
+		-- Round State & Official Timers
 		IntermissionAbout = { "Menu", "IntermissionTimer", "RoundTimer", "About" },
 		IntermissionTimer = { "Menu", "IntermissionTimer", "RoundTimer", "Timer" },
 		SpectateAbout = { "Menu", "Views", "Spectate", "Top", "RoundTimer", "About" },
@@ -228,6 +229,12 @@ local okBoot, bootErr = xpcall(function()
 		HudIngameTimer = { "GameHud", "Round", "RoundTimer", "IngameRoundTimer", "Timer" },
 		NormalRoundTitle = { "GameHud", "Round", "NormalRound", "Title" },
 		SpecialRoundTitle = { "GameHud", "Round", "SpecialRound", "Title" },
+
+		-- Live Server-Synced Countdown (terbukti aktif ticking di TimerDebug walau [H])
+		VoteActiveRemaining = { "Shared", "Popups", "VoteActive", "Top", "Countdown", "Remaining" },
+		VoteRemaining = { "Shared", "Popups", "Vote", "Countdown", "Remaining" },
+		VoteActiveText = { "Shared", "Popups", "VoteActive", "Top", "Countdown", "TextLabel" },
+		VoteText = { "Shared", "Popups", "Vote", "Countdown", "TextLabel" },
 	}
 
 	local lastSentTime = 0
@@ -239,10 +246,15 @@ local okBoot, bootErr = xpcall(function()
 	local lastKnownTickets = nil
 	local lastWatcherTick = 0
 
-	-- Smart timer cache
+	-- Smart timer cache & live tracker
 	local cachedRoundTimerLbl = nil
 	local cachedInterTimerLbl = nil
 	local lastTimerScanAt = 0
+	local voteTrack = {
+		lastSec = nil,
+		lastChangeAt = 0,
+		everTicked = false,
+	}
 
 	local timerState = {
 		phase = "IDLE",
@@ -1039,18 +1051,25 @@ local okBoot, bootErr = xpcall(function()
 			or (d.survivals ~= nil and d.survivals > 0)
 	end
 
-	-- // Smart Timer Helpers (v5.3: Tangani Frame Timer, Dynamic Path, & Workspace/RS Attributes)
+	-- // Strict Smart Timer Helpers (v5.4: Berdasarkan hasil TimerDebug)
 	local IGNORE_TIMER_PATH = {
 		"evadephasetimerui", "evadewebhooktoastui", "evadeshaderpanelui",
-		"chat", "leaderboard", "shop", "inventory", "eventpage",
+		"chat", "leaderboard", "rewards", "overview", "safespot",
+		"fallen", "downed", "respawn", "specialround",
+		"shop", "inventory", "eventpage", "homepage",
 		"missionspage", "medalpage", "settings", "toast", "touchgui",
+		"cooldown", "ability", "perk", "item", "deploy", "spawn",
+		"boost", "revive", "vote", "cola", "emote",
 	}
 
 	local IGNORE_TIMER_WORDS = {
-		"/", "%", "$", "xp", "exp", "lvl", "lv.", "hp", "fps", "ping", "stud",
+		"/", "%", "$", "xp", "exp", "lvl", "lv.", "hp", "fps", "ping", "stud", "ends in",
 	}
 
-	local function isBadTimerPath(lowerPath)
+	local function isBadTimerPath(lowerPath, phase)
+		if phase ~= "INTERMISSION" and lowerPath:find("intermission", 1, true) then
+			return true
+		end
 		for _, b in ipairs(IGNORE_TIMER_PATH) do
 			if lowerPath:find(b, 1, true) then
 				return true
@@ -1064,7 +1083,7 @@ local okBoot, bootErr = xpcall(function()
 			return nil, nil
 		end
 		if node:IsA("TextLabel") or node:IsA("TextButton") then
-			local sec = parseTimerSeconds(node.Text, true)
+			local sec = parseTimerSeconds(node.Text, false)
 			if sec ~= nil then
 				return sec, node
 			end
@@ -1081,7 +1100,8 @@ local okBoot, bootErr = xpcall(function()
 		return nil, nil
 	end
 
-	local function pickValidTimerNodes(...)
+	-- Hanya menerima node yang benar-benar visible (tanpa hidden fallback!)
+	local function pickVisibleTimerNodes(...)
 		local nodes = { ... }
 		for i = 1, #nodes do
 			local node = nodes[i]
@@ -1101,16 +1121,55 @@ local okBoot, bootErr = xpcall(function()
 				end
 			end
 		end
-		for i = 1, #nodes do
-			local node = nodes[i]
-			if node then
-				local sec, lbl = extractTimerFromNode(node)
-				if sec and sec > 0 then
-					return sec, lbl
-				end
+		return nil, nil
+	end
+
+	-- Baca live countdown server-synced dari Shared.Popups.Vote(Active).Countdown.Remaining
+	-- Terbukti di TimerDebug turun real-time (147s -> 144s -> 143s) meski [H]
+	local function readVoteRemainingTimer(maxAllowed)
+		local activeLbl = getTextLabel(PATHS.VoteActiveRemaining)
+		local voteLbl = getTextLabel(PATHS.VoteRemaining)
+		local chosenLbl = nil
+		local chosenSrc = nil
+		local sec = nil
+
+		if activeLbl and isVisibleNow(activeLbl) then
+			local s = parseTimerSeconds(activeLbl.Text, false)
+			if s and s > 0 and s <= maxAllowed then
+				sec, chosenLbl, chosenSrc = s, activeLbl, "VoteActive.Remaining"
 			end
 		end
-		return nil, nil
+		if sec == nil and voteLbl and isVisibleNow(voteLbl) then
+			local s = parseTimerSeconds(voteLbl.Text, false)
+			if s and s > 0 and s <= maxAllowed then
+				sec, chosenLbl, chosenSrc = s, voteLbl, "Vote.Remaining"
+			end
+		end
+		if sec == nil and activeLbl then
+			local s = parseTimerSeconds(activeLbl.Text, false)
+			if s and s > 0 and s <= maxAllowed then
+				sec, chosenLbl, chosenSrc = s, activeLbl, "VoteActive.Remaining[H]"
+			end
+		end
+		if sec == nil and voteLbl then
+			local s = parseTimerSeconds(voteLbl.Text, false)
+			if s and s > 0 and s <= maxAllowed then
+				sec, chosenLbl, chosenSrc = s, voteLbl, "Vote.Remaining[H]"
+			end
+		end
+
+		if sec ~= nil then
+			local now = os.clock()
+			if voteTrack.lastSec ~= nil and sec ~= voteTrack.lastSec then
+				voteTrack.everTicked = true
+				voteTrack.lastChangeAt = now
+			elseif voteTrack.lastSec == nil then
+				voteTrack.lastChangeAt = now
+			end
+			voteTrack.lastSec = sec
+			return sec, chosenSrc, chosenLbl
+		end
+		return nil, nil, nil
 	end
 
 	local function scanGuiForTimer(phase)
@@ -1124,14 +1183,12 @@ local okBoot, bootErr = xpcall(function()
 		if phase == "INTERMISSION" then
 			if im then table.insert(containers, im) end
 			if gh and gh:FindFirstChild("Round") then table.insert(containers, gh.Round) end
-			if gh then table.insert(containers, gh) end
 			if sp then table.insert(containers, sp) end
 		else
 			if gh and gh:FindFirstChild("Round") then table.insert(containers, gh.Round) end
 			if gh then table.insert(containers, gh) end
 			if gm then table.insert(containers, gm) end
 			if sp then table.insert(containers, sp) end
-			if im then table.insert(containers, im) end
 		end
 
 		local bestLbl, bestSec, bestScore = nil, nil, -1
@@ -1141,7 +1198,7 @@ local okBoot, bootErr = xpcall(function()
 			local okD, descs = pcall(function() return cont:GetDescendants() end)
 			if okD and descs then
 				for _, obj in ipairs(descs) do
-					if not seen[obj] and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
+					if not seen[obj] and (obj:IsA("TextLabel") or obj:IsA("TextButton")) and isVisibleNow(obj) then
 						seen[obj] = true
 						local raw = stripRichText(obj.Text)
 						if #raw > 0 and #raw <= 24 then
@@ -1154,23 +1211,19 @@ local okBoot, bootErr = xpcall(function()
 								end
 							end
 							if not badTxt then
-								local pName = (obj.Parent and obj.Parent.Name or ""):lower()
-								local oName = obj.Name:lower()
-								local isTimerNamed = oName:find("timer", 1, true) or oName:find("clock", 1, true)
-									or oName:find("countdown", 1, true) or oName:find("timeleft", 1, true)
-									or pName:find("timer", 1, true) or pName:find("clock", 1, true)
-								local sec = parseTimerSeconds(raw, isTimerNamed and isVisibleNow(obj))
-								if sec and sec > 0 and sec <= 1200 then
-									local spath = getShortPath(obj):lower()
-									if not isBadTimerPath(spath) then
-										local score = 0
-										if isVisibleNow(obj) then score = score + 100 end
-										if raw:find(":", 1, true) then score = score + 25 end
-										if spath:find("roundtimer", 1, true) or spath:find("ingameround", 1, true) then score = score + 40 end
-										if isTimerNamed then score = score + 25 end
-										if phase == "INTERMISSION" and spath:find("intermission", 1, true) then score = score + 35 end
-										if phase ~= "INTERMISSION" and spath:find("gamehud", 1, true) then score = score + 20 end
-										if phase ~= "INTERMISSION" and spath:find("intermission", 1, true) then score = score - 40 end
+								local spath = getShortPath(obj):lower()
+								if not isBadTimerPath(spath, phase) then
+									local oName = obj.Name:lower()
+									local pName = (obj.Parent and obj.Parent.Name or ""):lower()
+									local exactTimerName = (oName == "timer" or oName == "timeleft" or oName == "roundtimer")
+									local sec = parseTimerSeconds(raw, exactTimerName)
+									if sec and sec > 0 and sec <= 1200 then
+										local score = 100
+										if raw:find(":", 1, true) then score = score + 60 end
+										if spath:find("ingameround", 1, true) then score = score + 50 end
+										if spath:find("roundtimer", 1, true) then score = score + 40 end
+										if pName:find("timer", 1, true) or oName:find("timer", 1, true) then score = score + 25 end
+										if phase ~= "INTERMISSION" and sec >= 30 then score = score + 25 end
 										if score > bestScore then
 											bestScore = score
 											bestLbl = obj
@@ -1188,22 +1241,27 @@ local okBoot, bootErr = xpcall(function()
 		return bestSec, bestLbl
 	end
 
-	local function checkTimerNumericValue(keyName, val)
+	local function checkTimerNumericValue(keyName, val, phase)
 		if type(val) ~= "number" then
 			return nil
 		end
 		local kl = tostring(keyName):lower()
 		local wanted = kl:find("timer", 1, true) or kl:find("timeleft", 1, true)
 			or kl:find("roundtime", 1, true) or kl:find("remaining", 1, true)
-			or kl:find("countdown", 1, true) or kl:find("endsat", 1, true)
 			or kl:find("roundend", 1, true)
 		if not wanted then
 			return nil
 		end
-		if kl:find("event", 1, true) or kl:find("week", 1, true) or kl:find("season", 1, true)
-			or kl:find("daily", 1, true) or kl:find("shop", 1, true) or kl:find("xp", 1, true)
-			or kl:find("boost", 1, true) or kl:find("streak", 1, true)
-		then
+		for _, bad in ipairs({
+			"servergametime", "gametime", "elapsed", "uptime",
+			"event", "week", "season", "daily", "shop", "xp", "boost", "streak",
+			"spawn", "prep", "grace", "delay", "cooldown", "vote", "revive", "nextbot",
+		}) do
+			if kl:find(bad, 1, true) then
+				return nil
+			end
+		end
+		if phase ~= "INTERMISSION" and kl:find("intermission", 1, true) then
 			return nil
 		end
 		if val > 1700000000 then
@@ -1218,21 +1276,19 @@ local okBoot, bootErr = xpcall(function()
 		return nil
 	end
 
-	local function scanDataTimerFallback()
+	local function scanDataTimerFallback(phase)
 		local roots = { workspace, ReplicatedStorage }
 		local wsGame = workspace:FindFirstChild("Game")
 		if wsGame then
 			table.insert(roots, wsGame)
 			local stats = wsGame:FindFirstChild("Stats")
-			if stats then
-				table.insert(roots, stats)
-			end
+			if stats then table.insert(roots, stats) end
 		end
 		for _, r in ipairs(roots) do
 			local okA, attrs = pcall(function() return r:GetAttributes() end)
 			if okA and attrs then
 				for k, v in pairs(attrs) do
-					local sec = checkTimerNumericValue(k, v)
+					local sec = checkTimerNumericValue(k, v, phase)
 					if sec then
 						return sec, "Attr:" .. r.Name .. "." .. tostring(k)
 					end
@@ -1241,13 +1297,14 @@ local okBoot, bootErr = xpcall(function()
 			if r ~= workspace and r ~= ReplicatedStorage then
 				for _, ch in ipairs(r:GetChildren()) do
 					if ch:IsA("NumberValue") or ch:IsA("IntValue") then
-						local sec = checkTimerNumericValue(ch.Name, ch.Value)
-						if sec then
-							return sec, "Val:" .. ch.Name
-						end
+						local sec = checkTimerNumericValue(ch.Name, ch.Value, phase)
+						if sec then return sec, "Val:" .. ch.Name end
 					elseif ch:IsA("StringValue") then
 						local kl = ch.Name:lower()
-						if kl:find("timer", 1, true) or kl:find("time", 1, true) then
+						if (kl:find("timer", 1, true) or kl:find("roundtime", 1, true))
+							and not kl:find("servergametime", 1, true)
+							and not (phase ~= "INTERMISSION" and kl:find("intermission", 1, true))
+						then
 							local sec = parseTimerSeconds(ch.Value, false)
 							if sec and sec > 0 and sec <= 1200 then
 								return sec, "StrVal:" .. ch.Name
@@ -1260,7 +1317,7 @@ local okBoot, bootErr = xpcall(function()
 		return nil, nil
 	end
 
-	-- // Deteksi Status Round + Sisa Waktu Akurat (v5.3)
+	-- // Deteksi Status Round + Sisa Waktu Akurat (v5.4)
 	local function readRoundState()
 		local interAbout = getTextLabel(PATHS.IntermissionAbout)
 		local interTimer = findByPath(PlayerGui, PATHS.IntermissionTimer)
@@ -1275,14 +1332,18 @@ local okBoot, bootErr = xpcall(function()
 		local gameOverlayGui = PlayerGui:FindFirstChild("Game")
 		local homeGui = PlayerGui:FindFirstChild("HomePage")
 
+		local hudAboutUpper = hudAbout and string.upper(stripRichText(hudAbout.Text)) or ""
+		local specAboutUpper = specAbout and string.upper(stripRichText(specAbout.Text)) or ""
+		local interAboutUpper = interAbout and string.upper(stripRichText(interAbout.Text)) or ""
+
 		local isIntermission = false
 		local interSrc = nil
 
-		if interAbout and isVisibleNow(interAbout) and string.upper(stripRichText(interAbout.Text)):find("INTERMISSION", 1, true) then
+		if interAbout and isVisibleNow(interAbout) and interAboutUpper:find("INTERMISSION", 1, true) then
 			isIntermission, interSrc = true, "Menu.IntermissionTimer"
-		elseif hudAbout and isVisibleNow(hudAbout) and string.upper(stripRichText(hudAbout.Text)):find("INTERMISSION", 1, true) then
+		elseif hudAbout and isVisibleNow(hudAbout) and hudAboutUpper:find("INTERMISSION", 1, true) then
 			isIntermission, interSrc = true, "GameHud.RoundTimer"
-		elseif specAbout and isVisibleNow(specAbout) and string.upper(stripRichText(specAbout.Text)):find("INTERMISSION", 1, true) then
+		elseif specAbout and isVisibleNow(specAbout) and specAboutUpper:find("INTERMISSION", 1, true) then
 			isIntermission, interSrc = true, "Spectate.RoundTimer"
 		elseif interTimer and isVisibleNow(interTimer) then
 			local sec = extractTimerFromNode(interTimer)
@@ -1291,20 +1352,22 @@ local okBoot, bootErr = xpcall(function()
 			end
 		end
 
+		local validHudTimer = (not hudAboutUpper:find("INTERMISSION", 1, true)) and hudTimer or nil
+		local validSpecTimer = (not specAboutUpper:find("INTERMISSION", 1, true)) and specTimer or nil
+
 		local inRound = false
 		local isSpecial = false
 		local roundSrc = nil
-		local specUpper = specAbout and string.upper(stripRichText(specAbout.Text)) or ""
 
 		if not isIntermission then
-			if specAbout and isVisibleNow(specAbout) and (specUpper:find("ROUND ACTIVE", 1, true) or specUpper:find("SPECIAL ROUND", 1, true)) then
+			if specAbout and isVisibleNow(specAbout) and (specAboutUpper:find("ROUND ACTIVE", 1, true) or specAboutUpper:find("SPECIAL ROUND", 1, true)) then
 				inRound = true
-				isSpecial = (specUpper:find("SPECIAL ROUND", 1, true) ~= nil)
+				isSpecial = (specAboutUpper:find("SPECIAL ROUND", 1, true) ~= nil)
 				roundSrc = "Spectate.RoundTimer"
 			elseif ingameTimer and isVisibleNow(ingameTimer) and (extractTimerFromNode(ingameTimer) or 0) > 0 then
 				inRound = true
 				roundSrc = "GameHud.IngameRoundTimer"
-			elseif hudTimer and isVisibleNow(hudTimer) and (extractTimerFromNode(hudTimer) or 0) > 0 then
+			elseif validHudTimer and isVisibleNow(validHudTimer) and (extractTimerFromNode(validHudTimer) or 0) > 0 then
 				inRound = true
 				roundSrc = "GameHud.RoundTimer.Timer"
 			elseif (normalTitle and isVisibleNow(normalTitle)) or (specialTitle and isVisibleNow(specialTitle)) then
@@ -1330,30 +1393,45 @@ local okBoot, bootErr = xpcall(function()
 		if isIntermission then
 			phase = "INTERMISSION"
 			local lbl
-			timerSec, lbl = pickValidTimerNodes(interTimer, hudTimer, specTimer)
+			timerSec, lbl = pickVisibleTimerNodes(interTimer, hudTimer, specTimer)
 			if lbl then timerSrc = getShortPath(lbl) end
-			if timerSec == nil and cachedInterTimerLbl and cachedInterTimerLbl.Parent then
-				local cs = parseTimerSeconds(cachedInterTimerLbl.Text, isVisibleNow(cachedInterTimerLbl))
+			if (timerSec == nil or timerSec <= 0) and cachedInterTimerLbl and isVisibleNow(cachedInterTimerLbl) then
+				local cs = parseTimerSeconds(cachedInterTimerLbl.Text, false)
 				if cs and cs > 0 and cs <= 1200 then
 					timerSec = cs
 					timerSrc = "Cache:" .. getShortPath(cachedInterTimerLbl)
 				end
 			end
+			if timerSec == nil or timerSec <= 0 then
+				local vs, vsrc = readVoteRemainingTimer(60)
+				if vs then
+					timerSec, timerSrc = vs, vsrc
+				end
+			end
 		elseif inRound then
 			phase = isSpecial and "SPECIAL" or "ROUND"
 			local lbl
-			timerSec, lbl = pickValidTimerNodes(ingameTimer, hudTimer, specTimer)
+			-- 1. Priority utama: label resmi yang visible & bukan INTERMISSION
+			timerSec, lbl = pickVisibleTimerNodes(ingameTimer, validHudTimer, validSpecTimer)
 			if lbl then timerSrc = getShortPath(lbl) end
-			if timerSec == nil and cachedRoundTimerLbl and cachedRoundTimerLbl.Parent then
-				local cs = parseTimerSeconds(cachedRoundTimerLbl.Text, isVisibleNow(cachedRoundTimerLbl))
+			-- 2. Cache label visible sebelumnya (tanpa jebakan hidden)
+			if (timerSec == nil or timerSec <= 0) and cachedRoundTimerLbl and isVisibleNow(cachedRoundTimerLbl) then
+				local cs = parseTimerSeconds(cachedRoundTimerLbl.Text, false)
 				if cs and cs > 0 and cs <= 1200 then
 					timerSec = cs
 					timerSrc = "Cache:" .. getShortPath(cachedRoundTimerLbl)
 				end
 			end
+			-- 3. Priority kunci dari TimerDebug: Shared.Popups.Vote(Active).Countdown.Remaining
+			if timerSec == nil or timerSec <= 0 then
+				local vs, vsrc = readVoteRemainingTimer(600)
+				if vs then
+					timerSec, timerSrc = vs, vsrc
+				end
+			end
 		end
 
-		-- Fallback scan otomatis bila timer masih kosong (maks tiap 2.0 detik agar hemat CPU)
+		-- 4. Fallback scan ketat (visible only + abaikan semua jebakan & ServerGameTime)
 		if phase ~= "IDLE" and (timerSec == nil or timerSec <= 0) then
 			local now = os.clock()
 			if (now - lastTimerScanAt) >= 2.0 then
@@ -1368,7 +1446,7 @@ local okBoot, bootErr = xpcall(function()
 						cachedRoundTimerLbl = gl
 					end
 				else
-					local ds, dsrc = scanDataTimerFallback()
+					local ds, dsrc = scanDataTimerFallback(phase)
 					if ds then
 						timerSec = ds
 						timerSrc = dsrc
@@ -1395,8 +1473,8 @@ local okBoot, bootErr = xpcall(function()
 	-- // SHADER FX ENGINE (Pantulan Lantai/Langit, Mirror Avatar, Sky, Cuaca, Waktu, DOF)
 	-- =========================================================================
 	local FLOOR_PRESETS = {
-		Off    = { refl = 0,    mat = nil,                        ltm = 0 },
-		Halus  = { refl = 0.24, mat = nil,                        ltm = 0.14 },
+		Off    = { refl = 0,    mat = nil,                         ltm = 0 },
+		Halus  = { refl = 0.24, mat = nil,                         ltm = 0.14 },
 		Kaca   = { refl = 0.45, mat = Enum.Material.SmoothPlastic, ltm = 0.22 },
 		Cermin = { refl = 0.72, mat = Enum.Material.SmoothPlastic, ltm = 0.30 },
 	}
@@ -1546,7 +1624,6 @@ local okBoot, bootErr = xpcall(function()
 		blurLevel = BLUR_PRESETS[CONFIG.Shader.BlurLevel] and CONFIG.Shader.BlurLevel or "Sedang",
 		clockTime = math.clamp(CONFIG.Shader.ClockTime or 14.5, 0, 23.99),
 
-		-- Backup & state runtime
 		backup = nil,
 		fxOwned = {},
 		origDofEnabled = {},
@@ -1571,9 +1648,7 @@ local okBoot, bootErr = xpcall(function()
 	}
 
 	local function captureShaderBackup()
-		if shader.backup then
-			return
-		end
+		if shader.backup then return end
 		local b = {}
 		pcall(function() b.ClockTime = Lighting.ClockTime end)
 		pcall(function() b.Brightness = Lighting.Brightness end)
@@ -1594,24 +1669,16 @@ local okBoot, bootErr = xpcall(function()
 		local atm = Lighting:FindFirstChildOfClass("Atmosphere")
 		if atm and not atm.Name:match("^AkioShader_") then
 			shader.origAtm = {
-				inst = atm,
-				Density = atm.Density,
-				Offset = atm.Offset,
-				Color = atm.Color,
-				Decay = atm.Decay,
-				Glare = atm.Glare,
-				Haze = atm.Haze,
+				inst = atm, Density = atm.Density, Offset = atm.Offset,
+				Color = atm.Color, Decay = atm.Decay, Glare = atm.Glare, Haze = atm.Haze,
 			}
 		end
 
 		local sky = Lighting:FindFirstChildOfClass("Sky")
 		if sky then
 			shader.origSky = {
-				inst = sky,
-				CelestialBodiesShown = sky.CelestialBodiesShown,
-				StarCount = sky.StarCount,
-				SunAngularSize = sky.SunAngularSize,
-				MoonAngularSize = sky.MoonAngularSize,
+				inst = sky, CelestialBodiesShown = sky.CelestialBodiesShown,
+				StarCount = sky.StarCount, SunAngularSize = sky.SunAngularSize, MoonAngularSize = sky.MoonAngularSize,
 			}
 		end
 
@@ -1619,11 +1686,7 @@ local okBoot, bootErr = xpcall(function()
 			local cl = workspace.Terrain:FindFirstChildOfClass("Clouds")
 			if cl and not cl.Name:match("^AkioShader_") then
 				shader.origClouds = {
-					inst = cl,
-					Enabled = cl.Enabled,
-					Cover = cl.Cover,
-					Density = cl.Density,
-					Color = cl.Color,
+					inst = cl, Enabled = cl.Enabled, Cover = cl.Cover, Density = cl.Density, Color = cl.Color,
 				}
 			end
 		end)
@@ -1644,9 +1707,7 @@ local okBoot, bootErr = xpcall(function()
 	local function getOrCreateFx(className, tagName, parent)
 		parent = parent or Lighting
 		local existing = shader.fxOwned[tagName]
-		if existing and existing.Parent then
-			return existing
-		end
+		if existing and existing.Parent then return existing end
 		local inst = Instance.new(className)
 		inst.Name = tagName
 		inst.Parent = parent
@@ -1680,24 +1741,12 @@ local okBoot, bootErr = xpcall(function()
 	end
 
 	local function isEligibleFloor(part)
-		if not part or not part:IsA("BasePart") or part:IsA("Terrain") then
-			return false
-		end
-		if not part.Anchored or part.Transparency >= 0.05 then
-			return false
-		end
-		if shader.mirrorFolder and part:IsDescendantOf(shader.mirrorFolder) then
-			return false
-		end
-		if shader.weatherFolder and part:IsDescendantOf(shader.weatherFolder) then
-			return false
-		end
-		if workspace.CurrentCamera and part:IsDescendantOf(workspace.CurrentCamera) then
-			return false
-		end
-		if isCharacterOrEntity(part) then
-			return false
-		end
+		if not part or not part:IsA("BasePart") or part:IsA("Terrain") then return false end
+		if not part.Anchored or part.Transparency >= 0.05 then return false end
+		if shader.mirrorFolder and part:IsDescendantOf(shader.mirrorFolder) then return false end
+		if shader.weatherFolder and part:IsDescendantOf(shader.weatherFolder) then return false end
+		if workspace.CurrentCamera and part:IsDescendantOf(workspace.CurrentCamera) then return false end
+		if isCharacterOrEntity(part) then return false end
 		local sz = part.Size
 		if sz.X >= 6 and sz.Z >= 6 and sz.Y <= 24 and sz.Y <= math.max(sz.X, sz.Z) * 0.72 then
 			return true
@@ -1706,9 +1755,7 @@ local okBoot, bootErr = xpcall(function()
 	end
 
 	local function applyFloorToPart(part)
-		if not isEligibleFloor(part) then
-			return
-		end
+		if not isEligibleFloor(part) then return end
 		if not shader.modifiedFloors[part] then
 			shader.modifiedFloors[part] = {
 				Reflectance = part.Reflectance,
@@ -1750,7 +1797,6 @@ local okBoot, bootErr = xpcall(function()
 			restoreAllFloors()
 			return
 		end
-		-- Pastikan part yang sudah dimodifikasi ter-update dulu
 		for part in pairs(shader.modifiedFloors) do
 			if not part or not part.Parent then
 				shader.modifiedFloors[part] = nil
@@ -1759,22 +1805,17 @@ local okBoot, bootErr = xpcall(function()
 			end
 		end
 		local okD, descs = pcall(function() return workspace:GetDescendants() end)
-		if not okD or not descs then
-			return
-		end
+		if not okD or not descs then return end
 		local count = 0
 		for _, inst in ipairs(descs) do
 			if inst:IsA("BasePart") and isEligibleFloor(inst) then
 				applyFloorToPart(inst)
 				count = count + 1
-				if count > 450 then
-					break
-				end
+				if count > 450 then break end
 			end
 		end
 	end
 
-	-- // Real-time Mirror Avatar Clone (pantulan karakter terbalik di bawah lantai)
 	local function clearMirror()
 		table.clear(shader.mirrorPairs)
 		shader.lastMirrorChar = nil
@@ -1786,11 +1827,8 @@ local okBoot, bootErr = xpcall(function()
 	end
 
 	local KEEP_CLONE_CLASSES = {
-		SpecialMesh = true,
-		Decal = true,
-		Texture = true,
-		SurfaceAppearance = true,
-		CharacterMesh = true,
+		SpecialMesh = true, Decal = true, Texture = true,
+		SurfaceAppearance = true, CharacterMesh = true,
 	}
 
 	local function sanitizeMirroredPart(part)
@@ -1808,14 +1846,10 @@ local okBoot, bootErr = xpcall(function()
 
 	local function rebuildMirrorClone()
 		clearMirror()
-		if not shader.enabled or not shader.avatarMirror then
-			return
-		end
+		if not shader.enabled or not shader.avatarMirror then return end
 		local char = LocalPlayer.Character
 		local cam = workspace.CurrentCamera
-		if not char or not cam then
-			return
-		end
+		if not char or not cam then return end
 
 		local folder = Instance.new("Folder")
 		folder.Name = "AkioShader_MirrorFolder"
@@ -1827,7 +1861,6 @@ local okBoot, bootErr = xpcall(function()
 		mModel.Parent = folder
 		shader.mirrorModel = mModel
 
-		-- Humanoid pasif agar Shirt/Pants/BodyColors ikut ter-render persis
 		local hum = Instance.new("Humanoid")
 		hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 		hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
@@ -1866,7 +1899,6 @@ local okBoot, bootErr = xpcall(function()
 		shader.lastMirrorChar = char
 	end
 
-	-- // Weather 3D Particle Pool (0 asset ID eksternal, ringan di Delta)
 	local function clearWeather()
 		table.clear(shader.weatherParts)
 		if shader.weatherFolder then
@@ -1878,14 +1910,10 @@ local okBoot, bootErr = xpcall(function()
 
 	local function rebuildWeather()
 		clearWeather()
-		if not shader.enabled then
-			return
-		end
+		if not shader.enabled then return end
 		local w = shader.weather
 		local cam = workspace.CurrentCamera
-		if not cam or (w ~= "Hujan" and w ~= "Badai" and w ~= "Salju") then
-			return
-		end
+		if not cam or (w ~= "Hujan" and w ~= "Badai" and w ~= "Salju") then return end
 
 		local folder = Instance.new("Folder")
 		folder.Name = "AkioShader_WeatherFolder"
@@ -1916,11 +1944,7 @@ local okBoot, bootErr = xpcall(function()
 				p.Color = Color3.fromRGB(210, 228, 255)
 				p.Transparency = (w == "Badai") and 0.48 or 0.56
 			end
-			local offset = Vector3.new(
-				rng:NextNumber(-32, 32),
-				rng:NextNumber(-6, 26),
-				rng:NextNumber(-32, 32)
-			)
+			local offset = Vector3.new(rng:NextNumber(-32, 32), rng:NextNumber(-6, 26), rng:NextNumber(-32, 32))
 			p.Parent = folder
 			table.insert(shader.weatherParts, {
 				part = p,
@@ -1935,18 +1959,14 @@ local okBoot, bootErr = xpcall(function()
 		end
 	end
 
-	-- // Sinkronisasi Lighting + Sky + Atmosfer + Cuaca + Blur DOF
 	local function applyLightingAndFx()
-		if not shader.enabled then
-			return
-		end
+		if not shader.enabled then return end
 		captureShaderBackup()
 
 		local sky = SKY_PRESETS[shader.skyPreset]
 		local blur = BLUR_PRESETS[shader.blurLevel] or BLUR_PRESETS.Off
 		local w = shader.weather
 
-		-- Waktu & Shadow
 		pcall(function()
 			Lighting.ClockTime = shader.clockTime
 			Lighting.GlobalShadows = true
@@ -1966,7 +1986,6 @@ local okBoot, bootErr = xpcall(function()
 		local cloudDensity = sky and sky.cloudDensity or 0.55
 		local cloudColor = sky and sky.cloudColor or Color3.fromRGB(235, 240, 248)
 
-		-- Modifikasi tambahan sesuai Cuaca
 		if w == "Hujan" then
 			brightness = brightness * 0.78
 			atmDensity = math.max(atmDensity, 0.42)
@@ -1995,7 +2014,6 @@ local okBoot, bootErr = xpcall(function()
 			exposure = exposure - 0.05
 		end
 
-		-- Tambahan kabut halus dari level Blur Jarak
 		atmDensity = math.clamp(atmDensity + blur.atmAdd, 0, 0.78)
 		shader.baseExposure = exposure
 
@@ -2015,7 +2033,6 @@ local okBoot, bootErr = xpcall(function()
 			end
 		end)
 
-		-- Sky properties
 		if shader.origSky and shader.origSky.inst and shader.origSky.inst.Parent then
 			pcall(function()
 				if sky then
@@ -2032,7 +2049,6 @@ local okBoot, bootErr = xpcall(function()
 			end)
 		end
 
-		-- Atmosphere
 		local atm = (shader.origAtm and shader.origAtm.inst and shader.origAtm.inst.Parent)
 			and shader.origAtm.inst
 			or getOrCreateFx("Atmosphere", "AkioShader_Atmosphere", Lighting)
@@ -2044,7 +2060,6 @@ local okBoot, bootErr = xpcall(function()
 			atm.Glare = atmGlare
 		end)
 
-		-- Terrain Clouds
 		pcall(function()
 			local cl = (shader.origClouds and shader.origClouds.inst and shader.origClouds.inst.Parent)
 				and shader.origClouds.inst
@@ -2055,7 +2070,6 @@ local okBoot, bootErr = xpcall(function()
 			cl.Color = cloudColor
 		end)
 
-		-- ColorCorrection & Bloom
 		for inst in pairs(shader.origCcEnabled) do
 			if inst and inst.Parent then
 				pcall(function() inst.Enabled = (sky == nil) and shader.origCcEnabled[inst] or false end)
@@ -2087,7 +2101,6 @@ local okBoot, bootErr = xpcall(function()
 			destroyOwnedFx("AkioShader_Bloom")
 		end
 
-		-- DepthOfFieldEffect (Pandangan semakin jauh semakin buram)
 		for inst in pairs(shader.origDofEnabled) do
 			if inst and inst.Parent then
 				pcall(function() inst.Enabled = (blur.far <= 0) and shader.origDofEnabled[inst] or false end)
@@ -2107,7 +2120,6 @@ local okBoot, bootErr = xpcall(function()
 		end
 	end
 
-	-- // Single Lightweight RenderStepped Loop (Mirror Avatar + 3D Weather + Lightning)
 	local function stopShaderRenderLoop()
 		if shader.renderConn then
 			pcall(function() shader.renderConn:Disconnect() end)
@@ -2126,9 +2138,7 @@ local okBoot, bootErr = xpcall(function()
 			stopShaderRenderLoop()
 			return
 		end
-		if shader.renderConn then
-			return
-		end
+		if shader.renderConn then return end
 
 		local rayParams = RaycastParams.new()
 		rayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -2140,11 +2150,8 @@ local okBoot, bootErr = xpcall(function()
 				return
 			end
 			local cam = workspace.CurrentCamera
-			if not cam then
-				return
-			end
+			if not cam then return end
 
-			-- 1. Update Mirror Avatar di bawah lantai datar
 			if shader.avatarMirror then
 				local char = LocalPlayer.Character
 				local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -2199,7 +2206,6 @@ local okBoot, bootErr = xpcall(function()
 				end
 			end
 
-			-- 2. Update Partikel Cuaca 3D
 			if shader.weatherFolder and #shader.weatherParts > 0 then
 				if shader.weatherFolder.Parent ~= cam then
 					shader.weatherFolder.Parent = cam
@@ -2232,7 +2238,6 @@ local okBoot, bootErr = xpcall(function()
 					end
 				end
 
-				-- Kilatan petir halus saat Badai
 				if isStorm then
 					if now >= shader.nextLightningAt and now >= shader.lightningUntil then
 						shader.lightningUntil = now + 0.11
@@ -2254,9 +2259,7 @@ local okBoot, bootErr = xpcall(function()
 		restoreAllFloors()
 
 		for tagName, inst in pairs(shader.fxOwned) do
-			if inst then
-				pcall(function() inst:Destroy() end)
-			end
+			if inst then pcall(function() inst:Destroy() end) end
 			shader.fxOwned[tagName] = nil
 		end
 
@@ -2327,12 +2330,8 @@ local okBoot, bootErr = xpcall(function()
 			return
 		end
 		applyLightingAndFx()
-		if rescanFloors then
-			applyFloorsScan()
-		end
-		if rebuildParticles then
-			rebuildWeather()
-		end
+		if rescanFloors then applyFloorsScan() end
+		if rebuildParticles then rebuildWeather() end
 		if shader.avatarMirror then
 			if not shader.mirrorModel or shader.lastMirrorChar ~= LocalPlayer.Character then
 				rebuildMirrorClone()
@@ -2351,7 +2350,7 @@ local okBoot, bootErr = xpcall(function()
 		end)
 	end))
 
-	-- // Glassmorphism Shader Control Panel (Monochrome / Space Gray)
+	-- // Glassmorphism Shader Control Panel
 	local shaderUiRefresh = nil
 	local shaderPanelVisible = false
 
@@ -2393,7 +2392,6 @@ local okBoot, bootErr = xpcall(function()
 		pStroke.Thickness = 1
 		pStroke.Parent = panel
 
-		-- Header (drag handle)
 		local header = Instance.new("Frame")
 		header.Name = "Header"
 		header.Size = UDim2.new(1, 0, 0, 38)
@@ -2447,7 +2445,6 @@ local okBoot, bootErr = xpcall(function()
 		divider.BorderSizePixel = 0
 		divider.Parent = panel
 
-		-- Scrollable content
 		local scroll = Instance.new("ScrollingFrame")
 		scroll.Size = UDim2.new(1, -10, 1, -46)
 		scroll.Position = UDim2.new(0, 5, 0, 42)
@@ -2542,7 +2539,6 @@ local okBoot, bootErr = xpcall(function()
 			end
 		end
 
-		-- Row 1: Pantulan Lantai (Langit)
 		makeSectionLabel("PANTULAN LANTAI (LANGIT)")
 		makeChipRow("floor", { "Off", "Halus", "Kaca", "Cermin" }, 4, function(opt)
 			shader.floorGloss = opt
@@ -2550,7 +2546,6 @@ local okBoot, bootErr = xpcall(function()
 			refreshAllShader(true, false)
 		end)
 
-		-- Row 2: Pantulan Avatar (Mirror) + Refresh Lantai
 		makeSectionLabel("PANTULAN AVATAR & LANTAI MAP")
 		local mirrorRow = Instance.new("Frame")
 		mirrorRow.Size = UDim2.new(1, 0, 0, 26)
@@ -2560,7 +2555,6 @@ local okBoot, bootErr = xpcall(function()
 
 		local mirrorBtn = Instance.new("TextButton")
 		mirrorBtn.Size = UDim2.new(0.56, -3, 1, 0)
-		mirrorBtn.Position = UDim2.new(0, 0, 0, 0)
 		mirrorBtn.BorderSizePixel = 0
 		mirrorBtn.Font = Enum.Font.GothamBold
 		mirrorBtn.TextSize = 10
@@ -2580,24 +2574,17 @@ local okBoot, bootErr = xpcall(function()
 		refreshFloorBtn.Parent = mirrorRow
 		Instance.new("UICorner", refreshFloorBtn).CornerRadius = UDim.new(0, 8)
 
-		-- Row 3: Sky & Atmosfer
 		makeSectionLabel("SKY & ATMOSFER")
 		makeChipRow("sky", { "Asli", "Cerah", "Senja", "Malam", "Salju", "Mendung" }, 3, function(opt)
 			shader.skyPreset = opt
-			if opt == "Malam" then
-				shader.clockTime = 0.5
-			elseif opt == "Senja" then
-				shader.clockTime = 17.65
-			elseif opt == "Cerah" or opt == "Salju" then
-				shader.clockTime = 14.0
-			elseif opt == "Mendung" then
-				shader.clockTime = 12.2
-			end
+			if opt == "Malam" then shader.clockTime = 0.5
+			elseif opt == "Senja" then shader.clockTime = 17.65
+			elseif opt == "Cerah" or opt == "Salju" then shader.clockTime = 14.0
+			elseif opt == "Mendung" then shader.clockTime = 12.2 end
 			shader.enabled = true
 			refreshAllShader(false, false)
 		end)
 
-		-- Row 4: Cuaca
 		makeSectionLabel("CUACA")
 		makeChipRow("weather", { "Cerah", "Hujan", "Badai", "Salju", "Kabut" }, 5, function(opt)
 			shader.weather = opt
@@ -2605,7 +2592,6 @@ local okBoot, bootErr = xpcall(function()
 			refreshAllShader(false, true)
 		end)
 
-		-- Row 5: Waktu (ClockTime)
 		makeSectionLabel("WAKTU (CLOCKTIME)")
 		local timeRow = Instance.new("Frame")
 		timeRow.Size = UDim2.new(1, 0, 0, 26)
@@ -2658,7 +2644,6 @@ local okBoot, bootErr = xpcall(function()
 			refreshAllShader(false, false)
 		end)
 
-		-- Row 6: Buram Jarak (DOF)
 		makeSectionLabel("BURAM JARAK JAUH (DEPTH OF FIELD)")
 		makeChipRow("blur", { "Off", "Halus", "Sedang", "Kuat" }, 4, function(opt)
 			shader.blurLevel = opt
@@ -2666,7 +2651,6 @@ local okBoot, bootErr = xpcall(function()
 			refreshAllShader(false, false)
 		end)
 
-		-- Row 7: Reset
 		local resetBtn = Instance.new("TextButton")
 		resetBtn.Size = UDim2.new(1, 0, 0, 26)
 		resetBtn.BackgroundColor3 = Color3.fromRGB(40, 28, 30)
@@ -2693,18 +2677,10 @@ local okBoot, bootErr = xpcall(function()
 			styleChip(mirrorBtn, shader.enabled and shader.avatarMirror)
 			mirrorBtn.Text = "Mirror Avatar: " .. (shader.avatarMirror and "ON" or "OFF")
 
-			for opt, b in pairs(chipGroups.floor) do
-				styleChip(b, shader.enabled and shader.floorGloss == opt)
-			end
-			for opt, b in pairs(chipGroups.sky) do
-				styleChip(b, shader.enabled and shader.skyPreset == opt)
-			end
-			for opt, b in pairs(chipGroups.weather) do
-				styleChip(b, shader.enabled and shader.weather == opt)
-			end
-			for opt, b in pairs(chipGroups.blur) do
-				styleChip(b, shader.enabled and shader.blurLevel == opt)
-			end
+			for opt, b in pairs(chipGroups.floor) do styleChip(b, shader.enabled and shader.floorGloss == opt) end
+			for opt, b in pairs(chipGroups.sky) do styleChip(b, shader.enabled and shader.skyPreset == opt) end
+			for opt, b in pairs(chipGroups.weather) do styleChip(b, shader.enabled and shader.weather == opt) end
+			for opt, b in pairs(chipGroups.blur) do styleChip(b, shader.enabled and shader.blurLevel == opt) end
 			for opt, b in pairs(chipGroups.timeQuick) do
 				local match = (opt == "Pagi" and shader.clockTime >= 5 and shader.clockTime < 10)
 					or (opt == "Siang" and shader.clockTime >= 10 and shader.clockTime < 16)
@@ -2776,13 +2752,10 @@ local okBoot, bootErr = xpcall(function()
 			gui.Enabled = false
 		end))
 
-		-- Drag lewat Header saja agar tidak bentrok dengan scroll
 		local activeDrag, dragStart, startPos = nil, nil, nil
 		addConnection(header.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				activeDrag = input
-				dragStart = input.Position
-				startPos = panel.Position
+				activeDrag, dragStart, startPos = input, input.Position, panel.Position
 			end
 		end))
 		addConnection(UserInputService.InputChanged:Connect(function(input)
@@ -2812,21 +2785,15 @@ local okBoot, bootErr = xpcall(function()
 		local gui = ensureShaderGui()
 		shaderPanelVisible = not shaderPanelVisible
 		gui.Enabled = shaderPanelVisible
-		if shaderUiRefresh then
-			shaderUiRefresh()
-		end
+		if shaderUiRefresh then shaderUiRefresh() end
 	end
 
-	-- // Floating Phase Timer GUI + tombol FX (Intermission / Round Countdown Pill)
+	-- // Floating Phase Timer GUI + tombol FX
 	local timerRefs = nil
 
 	local function createTimerGui()
-		if not CONFIG.ShowTimerGui then
-			return nil
-		end
-		if state.timerGui and state.timerGui.Parent and timerRefs then
-			return timerRefs
-		end
+		if not CONFIG.ShowTimerGui then return nil end
+		if state.timerGui and state.timerGui.Parent and timerRefs then return timerRefs end
 
 		local gui = Instance.new("ScreenGui")
 		gui.Name = "EvadePhaseTimerUI"
@@ -3013,13 +2980,10 @@ local okBoot, bootErr = xpcall(function()
 			applyCollapsedLayout()
 		end))
 
-		-- Smooth Drag (Touch + Mouse)
 		local activeDragInput, dragStart, startPos = nil, nil, nil
 		addConnection(card.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				activeDragInput = input
-				dragStart = input.Position
-				startPos = card.Position
+				activeDragInput, dragStart, startPos = input, input.Position, card.Position
 			end
 		end))
 		addConnection(UserInputService.InputChanged:Connect(function(input)
@@ -3041,26 +3005,16 @@ local okBoot, bootErr = xpcall(function()
 		end))
 
 		timerRefs = {
-			gui = gui,
-			card = card,
-			dot = dot,
-			phaseLbl = phaseLbl,
-			subLbl = subLbl,
-			timeLbl = timeLbl,
-			fill = fill,
-			fxBtn = fxBtn,
+			gui = gui, card = card, dot = dot, phaseLbl = phaseLbl,
+			subLbl = subLbl, timeLbl = timeLbl, fill = fill, fxBtn = fxBtn,
 		}
 		return timerRefs
 	end
 
 	local function updateTimerGui(st)
-		if not CONFIG.ShowTimerGui then
-			return
-		end
+		if not CONFIG.ShowTimerGui then return end
 		local refs = timerRefs or createTimerGui()
-		if not refs or not refs.gui or not refs.gui.Parent then
-			return
-		end
+		if not refs or not refs.gui or not refs.gui.Parent then return end
 
 		local now = os.clock()
 		local phase = st.phase or "IDLE"
@@ -3121,9 +3075,13 @@ local okBoot, bootErr = xpcall(function()
 			refs.subLbl.Text = "Menunggu ronde..."
 		end
 
+		-- Skala bar ronde normal minimal 180s (3:00) agar tidak terlihat penuh palsu di 00:10
+		local barMax = (phase == "ROUND" or phase == "SPECIAL")
+			and math.max(timerState.maxSec, 180)
+			or timerState.maxSec
 		local ratio = 0
-		if displaySec ~= nil and timerState.maxSec > 0 then
-			ratio = math.clamp(displaySec / timerState.maxSec, 0, 1)
+		if displaySec ~= nil and barMax > 0 then
+			ratio = math.clamp(displaySec / barMax, 0, 1)
 		end
 		TweenService:Create(
 			refs.fill,
@@ -3132,7 +3090,7 @@ local okBoot, bootErr = xpcall(function()
 		):Play()
 	end
 
-	-- // Kirim Embed Discord (v5.3 Direct API + Stars Fix + Retry HTTP 429)
+	-- // Kirim Embed Discord (v5.4 Direct API + Stars Fix + Retry HTTP 429)
 	local function sendWebhook(stats, delta, isTest, durationSec, roundNumber, initialInRound)
 		if not CONFIG.WebhookURL or CONFIG.WebhookURL == "" or not CONFIG.WebhookURL:match("^https?://") then
 			warnLog("WebhookURL kosong/tidak valid. Set getgenv().EvadeWebhook terlebih dahulu.")
@@ -3325,17 +3283,11 @@ local okBoot, bootErr = xpcall(function()
 
 	-- // Handler Round Selesai
 	local function triggerRoundEnded(reason, requireReward)
-		if not isAlive() or processingRoundEnd then
-			return
-		end
+		if not isAlive() or processingRoundEnd then return end
 		local now = os.clock()
-		if (now - lastSentTime) < CONFIG.CooldownSeconds then
-			return
-		end
+		if (now - lastSentTime) < CONFIG.CooldownSeconds then return end
 		local elapsed = now - roundStartTime
-		if elapsed < CONFIG.MinRoundSeconds then
-			return
-		end
+		if elapsed < CONFIG.MinRoundSeconds then return end
 
 		processingRoundEnd = true
 		log("Round selesai terdeteksi (" .. tostring(reason) .. "), menunggu reward masuk...")
@@ -3420,8 +3372,8 @@ local okBoot, bootErr = xpcall(function()
 
 	showToast(
 		isReExecute and "reload" or "active",
-		"Evade Tracker v5.3 " .. (isReExecute and "Reload" or "Aktif"),
-		"Smart Timer & tombol Shader FX siap.",
+		"Evade Tracker v5.4 " .. (isReExecute and "Reload" or "Aktif"),
+		"Live Timer fix & Shader FX siap.",
 		4.0
 	)
 
@@ -3448,8 +3400,10 @@ local okBoot, bootErr = xpcall(function()
 					roundActive = true
 					roundStartTime = now
 					cachedRoundTimerLbl = nil
+					cachedInterTimerLbl = nil
+					voteTrack.lastSec = nil
+					voteTrack.lastChangeAt = now
 					log("Round mulai (" .. st.src .. ")")
-					-- Auto re-scan lantai ketika map baru selesai dimuat
 					if shader.enabled and (shader.floorGloss ~= "Off" or shader.avatarMirror) then
 						task.delay(3.0, function()
 							if isAlive() and shader.enabled then
@@ -3464,6 +3418,7 @@ local okBoot, bootErr = xpcall(function()
 				if st.isIntermission or notInRoundTime >= 2.0 then
 					roundActive = false
 					notInRoundTime = 0
+					cachedRoundTimerLbl = nil
 					triggerRoundEnded(st.src, not st.isIntermission)
 				end
 			elseif (now - lastWatcherTick) >= 1.0 then
@@ -3488,7 +3443,7 @@ local okBoot, bootErr = xpcall(function()
 		end
 	end)
 
-	log("Aktif (v5.3 — Direct API + Smart Timer Scanner + Shader FX). Menunggu round...")
+	log("Aktif (v5.4 — Direct API + Live Vote/Round Timer + Shader FX). Menunggu round...")
 end, function(err)
 	return debug.traceback(tostring(err), 2)
 end)
